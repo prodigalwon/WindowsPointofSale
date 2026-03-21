@@ -1,0 +1,65 @@
+use crate::AppState;
+use bcrypt::{hash, verify, DEFAULT_COST};
+use tauri::State;
+
+#[tauri::command]
+pub async fn check_password_set(state: State<'_, AppState>) -> Result<bool, String> {
+    let row: Option<(i64,)> =
+        sqlx::query_as("SELECT password_is_custom FROM admin_config WHERE id=1")
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| e.to_string())?;
+    Ok(row.map(|(v,)| v == 1).unwrap_or(false))
+}
+
+#[tauri::command]
+pub async fn verify_admin_password(
+    password: String,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT password_hash FROM admin_config WHERE id=1")
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| e.to_string())?;
+
+    match row {
+        Some((hash_str,)) => {
+            verify(&password, &hash_str).map_err(|e| e.to_string())
+        }
+        None => Ok(false),
+    }
+}
+
+#[tauri::command]
+pub async fn set_admin_password(
+    current_password: String,
+    new_password: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    // Inline verification to avoid cloning State
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT password_hash FROM admin_config WHERE id=1")
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| e.to_string())?;
+
+    let verified = match row {
+        Some((hash_str,)) => verify(&current_password, &hash_str).map_err(|e| e.to_string())?,
+        None => false,
+    };
+
+    if !verified {
+        return Err("Current password is incorrect".to_string());
+    }
+
+    let new_hash = hash(&new_password, DEFAULT_COST).map_err(|e| e.to_string())?;
+
+    sqlx::query("UPDATE admin_config SET password_hash=?, password_is_custom=1 WHERE id=1")
+        .bind(new_hash)
+        .execute(&state.db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(())
+}

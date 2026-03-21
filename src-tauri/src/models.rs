@@ -1,0 +1,211 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow, Clone)]
+pub struct Product {
+    pub id: i64,
+    pub sku: Option<String>,
+    pub upc: Option<String>,
+    pub name: String,
+    pub description: Option<String>,
+    pub brand: Option<String>,
+    pub flavor: Option<String>,
+    pub weight: Option<String>,
+    pub format: Option<String>,
+    pub category: Option<String>,
+    pub base_unit: Option<String>,
+    pub keywords: Option<String>,
+    pub thumbnail: Option<String>,
+    pub active: i64,
+    pub sale_price: f64,
+    pub last_modified: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct NewProduct {
+    pub sku: Option<String>,
+    pub upc: Option<String>,
+    pub name: String,
+    pub description: Option<String>,
+    pub brand: Option<String>,
+    pub flavor: Option<String>,
+    pub weight: Option<String>,
+    pub format: Option<String>,
+    pub category: Option<String>,
+    pub base_unit: Option<String>,
+    pub keywords: Option<String>,
+    pub thumbnail: Option<String>,
+    pub active: i64,
+    pub sale_price: f64,
+}
+
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
+pub struct ProductCost {
+    pub id: i64,
+    pub product_id: i64,
+    pub cost_per_unit: f64,
+    pub last_modified: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow, Clone)]
+pub struct Customer {
+    pub id: i64,
+    pub nickname: String,
+    pub full_name: Option<String>,
+    pub phone: Option<String>,
+    pub email: Option<String>,
+    pub astro_id: Option<String>,
+    pub local_points: f64,
+    pub created_at: String,
+    pub last_modified: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct NewCustomer {
+    pub nickname: String,
+    pub full_name: Option<String>,
+    pub phone: Option<String>,
+    pub email: Option<String>,
+    pub astro_id: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
+pub struct LoyaltyEvent {
+    pub id: i64,
+    pub customer_id: i64,
+    pub event_type: String,
+    pub points: f64,
+    pub note: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow, Clone)]
+pub struct ProductWithIngredients {
+    pub id: i64,
+    pub sku: Option<String>,
+    pub upc: Option<String>,
+    pub name: String,
+    pub description: Option<String>,
+    pub brand: Option<String>,
+    pub flavor: Option<String>,
+    pub weight: Option<String>,
+    pub format: Option<String>,
+    pub category: Option<String>,
+    pub base_unit: Option<String>,
+    pub keywords: Option<String>,
+    pub thumbnail: Option<String>,
+    pub active: i64,
+    pub sale_price: f64,
+    pub last_modified: String,
+    pub ingredients: String,
+}
+
+/// One row in the housekeeping report — every product with aggregated activity stats.
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
+pub struct HousekeepingRow {
+    pub id: i64,
+    pub sku: Option<String>,
+    pub upc: Option<String>,
+    pub name: String,
+    pub brand: Option<String>,
+    pub flavor: Option<String>,
+    pub weight: Option<String>,
+    pub format: Option<String>,
+    pub category: Option<String>,
+    pub active: i64,
+    pub sale_price: f64,
+    /// Absolute last-sold timestamp (ignores time window filter).
+    pub last_sold_at: Option<String>,
+    /// Absolute last price-lookup timestamp (ignores time window filter).
+    pub last_scanned_at: Option<String>,
+    /// Purchase event count within the requested time window.
+    pub total_sales: i64,
+    /// Price-lookup event count within the requested time window.
+    pub total_scans: i64,
+}
+
+/// One aggregated data point returned by the analytics query.
+/// The frontend groups these by day/week/month depending on the chosen period.
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
+pub struct ActivityDataPoint {
+    pub day: String,
+    pub event_type: String,
+    pub count: i64,
+}
+
+/// Summary row for a single customer in the top-spenders leaderboard.
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
+pub struct CustomerSummary {
+    pub id: i64,
+    pub nickname: String,
+    pub full_name: Option<String>,
+    pub visit_count: i64,
+    pub total_spend: f64,
+    pub avg_per_visit: f64,
+    pub first_visit: Option<String>,
+    pub last_visit: Option<String>,
+}
+
+/// One time-series data point for a customer's spend/visit history.
+/// event_type is "spend" (f64 dollar amount) or "visits" (integer count as f64).
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
+pub struct CustomerDataPoint {
+    pub day: String,
+    pub event_type: String,
+    pub value: f64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CartItem {
+    pub product_id: i64,
+    pub name: String,
+    pub upc: Option<String>,
+    pub sale_price: f64,
+    pub quantity: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct NewTransaction {
+    pub customer_id: Option<i64>,
+    pub items: Vec<CartItem>,
+    pub tax: f64,
+    pub reward_redeemed: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
+pub struct Transaction {
+    pub id: i64,
+    pub customer_id: Option<i64>,
+    pub subtotal: f64,
+    pub tax: f64,
+    pub total: f64,
+    pub points_earned: f64,
+    pub reward_redeemed: i64,
+    pub voided: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
+pub struct TransactionItemDetail {
+    pub id: i64,
+    pub transaction_id: i64,
+    pub product_id: i64,
+    pub product_name: String,
+    pub product_upc: Option<String>,
+    pub quantity: i64,
+    pub sale_price: f64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct TransactionDetail {
+    pub id: i64,
+    pub customer_id: Option<i64>,
+    pub customer_name: Option<String>,
+    pub subtotal: f64,
+    pub tax: f64,
+    pub total: f64,
+    pub points_earned: f64,
+    pub reward_redeemed: i64,
+    pub voided: i64,
+    pub created_at: String,
+    pub items: Vec<TransactionItemDetail>,
+}
