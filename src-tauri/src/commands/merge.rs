@@ -37,70 +37,34 @@ pub async fn get_duplicate_products(
     Ok(groups)
 }
 
-/// Merges two product records:
-///   1. Reassigns all transaction_items and activity_log rows from delete_id → keep_id.
-///   2. Handles product_costs and product_ingredients (move if keep has none; drop otherwise).
-///   3. Updates the kept product with the caller-supplied `product` fields.
-///   4. Deletes the duplicate product row.
+/// Merges a group of duplicate product records:
+///   1. INSERTs a brand-new product row with the caller-supplied `product` fields.
+///   2. Reassigns all transaction_items and activity_log rows from every source ID → new ID.
+///   3. Copies product_costs from the first source that has one (if the new row needs it).
+///   4. Copies product_ingredients from the first source that has one (if needed).
+///   5. Sets every source product to active = 0 WITHOUT changing any other field,
+///      preserving historical integrity for reporting.
 ///
 /// All steps run inside a single transaction.
 #[tauri::command]
 pub async fn merge_products(
-    keep_id: i64,
-    delete_id: i64,
+    source_ids: Vec<i64>,
     product: NewProduct,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    if source_ids.is_empty() {
+        return Err("No source IDs provided".into());
+    }
+
     let mut tx = state.db.begin().await.map_err(|e| e.to_string())?;
 
-    // Re-point transaction history to the survivor
-    sqlx::query("UPDATE transaction_items SET product_id = ? WHERE product_id = ?")
-        .bind(keep_id).bind(delete_id)
-        .execute(&mut *tx).await.map_err(|e| e.to_string())?;
-
-    sqlx::query("UPDATE product_activity_log SET product_id = ? WHERE product_id = ?")
-        .bind(keep_id).bind(delete_id)
-        .execute(&mut *tx).await.map_err(|e| e.to_string())?;
-
-    // product_costs: move only if survivor has no cost record, else discard the duplicate's
-    let keep_has_cost: bool = sqlx::query_scalar(
-        "SELECT COUNT(*) > 0 FROM product_costs WHERE product_id = ?",
-    )
-    .bind(keep_id)
-    .fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
-
-    if keep_has_cost {
-        sqlx::query("DELETE FROM product_costs WHERE product_id = ?")
-            .bind(delete_id).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-    } else {
-        sqlx::query("UPDATE product_costs SET product_id = ? WHERE product_id = ?")
-            .bind(keep_id).bind(delete_id)
-            .execute(&mut *tx).await.map_err(|e| e.to_string())?;
-    }
-
-    // product_ingredients: same logic
-    let keep_has_ingredients: bool = sqlx::query_scalar(
-        "SELECT COUNT(*) > 0 FROM product_ingredients WHERE product_id = ?",
-    )
-    .bind(keep_id)
-    .fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
-
-    if keep_has_ingredients {
-        sqlx::query("DELETE FROM product_ingredients WHERE product_id = ?")
-            .bind(delete_id).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-    } else {
-        sqlx::query("UPDATE product_ingredients SET product_id = ? WHERE product_id = ?")
-            .bind(keep_id).bind(delete_id)
-            .execute(&mut *tx).await.map_err(|e| e.to_string())?;
-    }
-
-    // Write the caller-chosen field values onto the survivor
-    sqlx::query(
-        "UPDATE products SET
-            sku=?, upc=?, name=?, description=?, brand=?, flavor=?,
-            weight=?, format=?, category=?, base_unit=?, keywords=?, thumbnail=?,
-            active=?, sale_price=?, last_modified=datetime('now')
-         WHERE id=?",
+    // 1. Insert the new merged product record (always active)
+    let new_id: i64 = sqlx::query_scalar(
+        "INSERT INTO products
+            (sku, upc, name, description, brand, flavor, weight, format, category,
+             base_unit, keywords, thumbnail, active, sale_price, last_modified)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, datetime('now'))
+         RETURNING id",
     )
     .bind(&product.sku)
     .bind(&product.upc)
@@ -114,15 +78,76 @@ pub async fn merge_products(
     .bind(&product.base_unit)
     .bind(&product.keywords)
     .bind(&product.thumbnail)
-    .bind(product.active)
     .bind(product.sale_price)
-    .bind(keep_id)
-    .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
 
-    // Remove the duplicate
-    sqlx::query("DELETE FROM products WHERE id = ?")
-        .bind(delete_id)
+    // 2. Re-point all transaction history and activity log to the new record
+    for &src_id in &source_ids {
+        sqlx::query("UPDATE transaction_items SET product_id = ? WHERE product_id = ?")
+            .bind(new_id).bind(src_id)
+            .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+
+        sqlx::query("UPDATE product_activity_log SET product_id = ? WHERE product_id = ?")
+            .bind(new_id).bind(src_id)
+            .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    }
+
+    // 3. Copy product_costs from the first source that has one
+    let mut cost_assigned = false;
+    for &src_id in &source_ids {
+        if cost_assigned {
+            break;
+        }
+        let has_cost: bool = sqlx::query_scalar(
+            "SELECT COUNT(*) > 0 FROM product_costs WHERE product_id = ?",
+        )
+        .bind(src_id)
+        .fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+
+        if has_cost {
+            sqlx::query(
+                "INSERT INTO product_costs (product_id, cost_per_unit, last_modified)
+                 SELECT ?, cost_per_unit, last_modified FROM product_costs WHERE product_id = ?",
+            )
+            .bind(new_id).bind(src_id)
+            .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+            cost_assigned = true;
+        }
+    }
+
+    // 4. Copy product_ingredients from the first source that has one
+    let mut ingredients_assigned = false;
+    for &src_id in &source_ids {
+        if ingredients_assigned {
+            break;
+        }
+        let has_ingredients: bool = sqlx::query_scalar(
+            "SELECT COUNT(*) > 0 FROM product_ingredients WHERE product_id = ?",
+        )
+        .bind(src_id)
+        .fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+
+        if has_ingredients {
+            sqlx::query(
+                "INSERT INTO product_ingredients (product_id, ingredients, last_modified)
+                 SELECT ?, ingredients, last_modified FROM product_ingredients WHERE product_id = ?",
+            )
+            .bind(new_id).bind(src_id)
+            .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+            ingredients_assigned = true;
+        }
+    }
+
+    // 5. Deactivate all source records — preserve every other field for reporting
+    for &src_id in &source_ids {
+        sqlx::query(
+            "UPDATE products SET active = 0, last_modified = datetime('now') WHERE id = ?",
+        )
+        .bind(src_id)
         .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    }
 
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(())
