@@ -85,8 +85,7 @@ export default function PriceLookup() {
   async function handleBarcodeLookup(upc) {
     try {
       const ps = (await invoke("get_products_by_upc", { upc })).filter((p) => p.active);
-      if (ps.length === 1) setProducts([ps[0]]);
-      else if (ps.length > 1) setConflictProducts(ps);
+      if (ps.length >= 1) setProducts(ps);
     } catch (_) {}
   }
 

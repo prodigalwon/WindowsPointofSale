@@ -1,29 +1,58 @@
-use crate::models::{NewProduct, Product};
+use crate::models::NewProduct;
 use crate::AppState;
+use serde::Serialize;
 use tauri::State;
+
+/// Product with optional ingredients for the duplicates view.
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct ProductWithOptIngredients {
+    pub id: i64,
+    pub sku: Option<String>,
+    pub upc: Option<String>,
+    pub name: String,
+    pub description: Option<String>,
+    pub brand: Option<String>,
+    pub flavor: Option<String>,
+    pub weight: Option<String>,
+    pub format: Option<String>,
+    pub category: Option<String>,
+    pub base_unit: Option<String>,
+    pub keywords: Option<String>,
+    pub thumbnail: Option<String>,
+    pub active: i64,
+    pub sale_price: f64,
+    pub last_modified: String,
+    pub ingredients: Option<String>,
+}
 
 /// Returns every group of products that share the same non-empty UPC.
 /// Each inner Vec contains 2+ products with that UPC.
+/// Includes ingredient data via LEFT JOIN.
 #[tauri::command]
 pub async fn get_duplicate_products(
     state: State<'_, AppState>,
-) -> Result<Vec<Vec<Product>>, String> {
-    let products: Vec<Product> = sqlx::query_as(
-        "SELECT * FROM products
-         WHERE upc IS NOT NULL AND upc != ''
-           AND upc IN (
+) -> Result<Vec<Vec<ProductWithOptIngredients>>, String> {
+    let products: Vec<ProductWithOptIngredients> = sqlx::query_as(
+        "SELECT p.id, p.sku, p.upc, p.name, p.description, p.brand, p.flavor,
+                p.weight, p.format, p.category, p.base_unit, p.keywords,
+                p.thumbnail, p.active, p.sale_price, p.last_modified,
+                pi.ingredients
+         FROM products p
+         LEFT JOIN product_ingredients pi ON p.id = pi.product_id
+         WHERE p.upc IS NOT NULL AND p.upc != ''
+           AND p.upc IN (
                SELECT upc FROM products
                WHERE upc IS NOT NULL AND upc != ''
                GROUP BY upc HAVING COUNT(*) > 1
            )
-         ORDER BY upc, id",
+         ORDER BY p.upc, p.id",
     )
     .fetch_all(&state.db)
     .await
     .map_err(|e| e.to_string())?;
 
     // Group consecutive rows with the same UPC
-    let mut groups: Vec<Vec<Product>> = Vec::new();
+    let mut groups: Vec<Vec<ProductWithOptIngredients>> = Vec::new();
     let mut current_upc: Option<String> = None;
     for p in products {
         let upc = p.upc.clone().unwrap_or_default();
@@ -37,11 +66,36 @@ pub async fn get_duplicate_products(
     Ok(groups)
 }
 
+/// Look up all products with a given UPC, including ingredients.
+/// Used by barcode scan in the Duplicates view.
+#[tauri::command]
+pub async fn get_duplicates_by_upc(
+    upc: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<ProductWithOptIngredients>, String> {
+    let products: Vec<ProductWithOptIngredients> = sqlx::query_as(
+        "SELECT p.id, p.sku, p.upc, p.name, p.description, p.brand, p.flavor,
+                p.weight, p.format, p.category, p.base_unit, p.keywords,
+                p.thumbnail, p.active, p.sale_price, p.last_modified,
+                pi.ingredients
+         FROM products p
+         LEFT JOIN product_ingredients pi ON p.id = pi.product_id
+         WHERE p.upc = ?
+         ORDER BY p.id",
+    )
+    .bind(&upc)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(products)
+}
+
 /// Merges a group of duplicate product records:
 ///   1. INSERTs a brand-new product row with the caller-supplied `product` fields.
 ///   2. Reassigns all transaction_items and activity_log rows from every source ID → new ID.
 ///   3. Copies product_costs from the first source that has one (if the new row needs it).
-///   4. Copies product_ingredients from the first source that has one (if needed).
+///   4. Writes the caller-supplied ingredients (if any) to product_ingredients.
 ///   5. Sets every source product to active = 0 WITHOUT changing any other field,
 ///      preserving historical integrity for reporting.
 ///
@@ -50,6 +104,7 @@ pub async fn get_duplicate_products(
 pub async fn merge_products(
     source_ids: Vec<i64>,
     product: NewProduct,
+    ingredients: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     if source_ids.is_empty() {
@@ -57,6 +112,15 @@ pub async fn merge_products(
     }
 
     let mut tx = state.db.begin().await.map_err(|e| e.to_string())?;
+
+    // 0. Clear SKU on source records first to avoid UNIQUE constraint on insert
+    for &src_id in &source_ids {
+        sqlx::query("UPDATE products SET sku = NULL WHERE id = ?")
+            .bind(src_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
 
     // 1. Insert the new merged product record (always active)
     let new_id: i64 = sqlx::query_scalar(
@@ -117,26 +181,19 @@ pub async fn merge_products(
         }
     }
 
-    // 4. Copy product_ingredients from the first source that has one
-    let mut ingredients_assigned = false;
-    for &src_id in &source_ids {
-        if ingredients_assigned {
-            break;
-        }
-        let has_ingredients: bool = sqlx::query_scalar(
-            "SELECT COUNT(*) > 0 FROM product_ingredients WHERE product_id = ?",
-        )
-        .bind(src_id)
-        .fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
-
-        if has_ingredients {
+    // 4. Write ingredients for the new product (if provided)
+    if let Some(ref ing) = ingredients {
+        let ing = ing.trim();
+        if !ing.is_empty() {
             sqlx::query(
-                "INSERT INTO product_ingredients (product_id, ingredients, last_modified)
-                 SELECT ?, ingredients, last_modified FROM product_ingredients WHERE product_id = ?",
+                "INSERT INTO product_ingredients (product_id, ingredients)
+                 VALUES (?, ?)",
             )
-            .bind(new_id).bind(src_id)
-            .execute(&mut *tx).await.map_err(|e| e.to_string())?;
-            ingredients_assigned = true;
+            .bind(new_id)
+            .bind(ing)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
         }
     }
 

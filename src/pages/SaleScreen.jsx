@@ -36,6 +36,15 @@ export default function SaleScreen() {
   const [saleComplete, setSaleComplete] = useState(false);
   const [completedTransaction, setCompletedTransaction] = useState(null);
 
+  // Astro loyalty panel (shown before confirmation when customer has astro_id)
+  const [showLoyalty, setShowLoyalty] = useState(false);
+  const [loyaltyLoading, setLoyaltyLoading] = useState(false);
+  const [loyaltyData, setLoyaltyData] = useState(null);
+  const [loyaltySortAsc, setLoyaltySortAsc] = useState(true);
+  const [loyaltyError, setLoyaltyError] = useState(false);
+  const [selectedRedemptions, setSelectedRedemptions] = useState([]);
+  const [astroQueueFailed, setAstroQueueFailed] = useState(false);
+
   const barcodeRef = useRef("");
   const barcodeTimer = useRef(null);
   const customerInputRef = useRef(null);
@@ -142,6 +151,60 @@ export default function SaleScreen() {
   const tax = 0; // PA does not tax pet food — adjustable later
   const total = subtotal + tax;
 
+  async function handleCheckout() {
+    if (selectedCustomer?.id && selectedCustomer?.astro_id) {
+      setShowLoyalty(true);
+      setLoyaltyLoading(true);
+      setLoyaltyData(null);
+      setLoyaltyError(false);
+      setSelectedRedemptions([]);
+      try {
+        const data = await invoke("astro_get_checkout_loyalty", {
+          customerId: selectedCustomer.id,
+        });
+        setLoyaltyData(data);
+      } catch (_) {
+        setLoyaltyData(null);
+        setLoyaltyError(true);
+      }
+      setLoyaltyLoading(false);
+    } else {
+      setShowConfirmation(true);
+    }
+  }
+
+  async function retryLoyalty() {
+    setLoyaltyLoading(true);
+    setLoyaltyData(null);
+    setLoyaltyError(false);
+    try {
+      const data = await invoke("astro_get_checkout_loyalty", {
+        customerId: selectedCustomer.id,
+      });
+      setLoyaltyData(data);
+    } catch (_) {
+      setLoyaltyError(true);
+    }
+    setLoyaltyLoading(false);
+  }
+
+  function toggleRedemption(card) {
+    const programId = card.astro_program_id ?? card.astro_card_id;
+    if (programId == null) return;
+    const isSelected = selectedRedemptions.some((r) => r.astro_program_id === programId);
+    if (isSelected) {
+      setSelectedRedemptions((prev) => prev.filter((r) => r.astro_program_id !== programId));
+    } else {
+      const itemCodes = (card.cardFreeGoods ?? [])
+        .map((g) => g.item_code ?? g)
+        .filter((c) => typeof c === "string" && c.length > 0);
+      setSelectedRedemptions((prev) => [
+        ...prev,
+        { astro_program_id: programId, item_codes: itemCodes, offer_purchase_msrp: null },
+      ]);
+    }
+  }
+
   // Customer search
   useEffect(() => {
     if (customerQuery.length < 1) {
@@ -186,15 +249,13 @@ export default function SaleScreen() {
         },
       });
 
-      // If customer has an Astro ID, post delta (fire and forget)
+      // Queue sale to Astro (fire and forget — sync worker handles retries)
       if (selectedCustomer?.astro_id) {
-        invoke("astro_post_sale_delta", {
-          delta: {
-            customer_id: selectedCustomer.astro_id,
-            points_earned: txn.points_earned,
-            reward_redeemed: rewardRedeemed,
-          },
-        }).catch(() => {});
+        invoke("astro_queue_sale", {
+          transactionId: txn.id,
+          customerId: selectedCustomer.id,
+          rewardRedemptions: selectedRedemptions,
+        }).catch(() => setAstroQueueFailed(true));
       }
 
       setCompletedTransaction(txn);
@@ -225,6 +286,26 @@ export default function SaleScreen() {
             </p>
           )}
         </div>
+        {astroQueueFailed && (
+          <div className="w-96 bg-amber-500/15 border border-amber-500/60 rounded-xl px-5 py-4 flex items-start gap-3">
+            <svg className="w-5 h-5 text-amber-400 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+            </svg>
+            <div className="flex-1">
+              <p className="text-amber-300 font-semibold text-sm">Loyalty sync pending</p>
+              <p className="text-amber-400/80 text-xs mt-0.5">
+                Could not write to Astro queue. Sale is saved — loyalty will retry automatically.
+              </p>
+            </div>
+            <button
+              onClick={() => setAstroQueueFailed(false)}
+              className="text-amber-400/60 hover:text-amber-300 text-xl leading-none"
+            >
+              ×
+            </button>
+          </div>
+        )}
         <button
           onClick={() => navigate("/")}
           className="mt-4 px-10 py-4 bg-green-600 hover:bg-green-500 rounded-xl text-lg font-semibold transition"
@@ -327,6 +408,173 @@ export default function SaleScreen() {
             className="flex-1 py-4 bg-green-600 hover:bg-green-500 disabled:opacity-50 rounded-xl text-lg font-bold transition"
           >
             {submitting ? "Processing..." : "Confirm & Complete"}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // ── ASTRO LOYALTY PANEL ───────────────────────────────────────────────────
+  if (showLoyalty) {
+    const cards = loyaltyData?.astroCardData ?? [];
+    const offers = loyaltyData?.astroOfferRewards ?? [];
+    const points = loyaltyData?.astroPointsBalance ?? null;
+
+    const sorted = [...cards].sort((a, b) => {
+      const ta = a.astro_program_title ?? "";
+      const tb = b.astro_program_title ?? "";
+      return loyaltySortAsc ? ta.localeCompare(tb) : tb.localeCompare(ta);
+    });
+
+    return (
+      <div className="flex flex-col h-screen bg-slate-900 text-white">
+        {/* Header */}
+        <div className="flex items-center justify-between px-8 py-4 bg-slate-800 border-b border-slate-700">
+          <div>
+            <h2 className="text-xl font-bold text-amber-400">Loyalty Status</h2>
+            {selectedCustomer && (
+              <p className="text-slate-400 text-sm">{selectedCustomer.nickname}</p>
+            )}
+          </div>
+          <div className="flex items-center gap-4">
+            {points !== null && (
+              <span className="bg-amber-500/20 text-amber-300 text-sm px-3 py-1 rounded-full font-semibold">
+                {points} Astro pts
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto px-8 py-6 space-y-6">
+          {loyaltyLoading ? (
+            <div className="flex flex-col items-center justify-center h-full gap-4 text-slate-400">
+              <svg className="animate-spin w-10 h-10 text-amber-400" fill="none" viewBox="0 0 24 24">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z" />
+              </svg>
+              <p>Fetching loyalty data from Astro…</p>
+            </div>
+          ) : loyaltyError ? (
+            <div className="flex flex-col items-center justify-center h-full gap-4">
+              <div className="w-14 h-14 rounded-full bg-red-500/20 border-2 border-red-500 flex items-center justify-center">
+                <svg className="w-7 h-7 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </div>
+              <p className="text-red-300 text-sm">Could not reach Astro. Loyalty data unavailable.</p>
+              <button
+                onClick={retryLoyalty}
+                className="px-6 py-2 bg-amber-600 hover:bg-amber-500 rounded-xl font-semibold text-sm transition"
+              >
+                Retry
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Frequent buyer cards */}
+              <div>
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="font-semibold text-slate-300">Frequent Buyer Programs</h3>
+                  {cards.length > 1 && (
+                    <button
+                      onClick={() => setLoyaltySortAsc((v) => !v)}
+                      className="flex items-center gap-1 text-xs text-slate-400 hover:text-amber-300 border border-slate-600 hover:border-amber-500 rounded-lg px-3 py-1 transition"
+                    >
+                      {loyaltySortAsc ? (
+                        <>A → Z <span className="text-amber-400">↑</span></>
+                      ) : (
+                        <>Z → A <span className="text-amber-400">↓</span></>
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                {cards.length === 0 ? (
+                  <p className="text-slate-500 text-sm">No active frequent buyer programs.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {sorted.map((card, idx) => {
+                      const purchases = (card.cardPurchases ?? []).length;
+                      const freeCount = (card.cardFreeGoods ?? []).length;
+                      const required = card.card_size ?? card.card_required ?? card.items_required ?? null;
+                      const programId = card.astro_program_id ?? card.astro_card_id;
+                      const isRedeemed = selectedRedemptions.some((r) => r.astro_program_id === programId);
+                      return (
+                        <div
+                          key={card.astro_card_id ?? idx}
+                          className="flex items-center justify-between bg-slate-800 rounded-xl px-5 py-4 gap-4"
+                        >
+                          <div className="flex-1 min-w-0">
+                            <p className="font-semibold truncate">
+                              {card.astro_program_title ?? "Program"}
+                            </p>
+                            <p className="text-slate-400 text-sm mt-0.5">
+                              {required
+                                ? `${purchases} / ${required} punches`
+                                : `${purchases} punch${purchases !== 1 ? "es" : ""}`}
+                            </p>
+                          </div>
+                          {freeCount > 0 && (
+                            <button
+                              onClick={() => toggleRedemption(card)}
+                              className={`flex-shrink-0 font-bold px-4 py-2 rounded-xl transition text-sm ${
+                                isRedeemed
+                                  ? "bg-green-400 text-slate-900 ring-2 ring-green-300"
+                                  : "bg-green-600 hover:bg-green-500 text-white"
+                              }`}
+                            >
+                              {freeCount} Free{isRedeemed ? " ✓" : ""}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Offer rewards */}
+              {offers.length > 0 && (
+                <div>
+                  <h3 className="font-semibold text-slate-300 mb-3">Available Offers</h3>
+                  <div className="space-y-2">
+                    {offers.map((offer, idx) => (
+                      <div
+                        key={offer.offer_reward_id ?? idx}
+                        className="bg-purple-500/10 border border-purple-500/40 rounded-xl px-5 py-4"
+                      >
+                        <p className="font-semibold text-purple-200">{offer.offer_title}</p>
+                        {offer.offer_expires && (
+                          <p className="text-slate-400 text-xs mt-1">Expires: {offer.offer_expires}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {cards.length === 0 && offers.length === 0 && (
+                <p className="text-slate-500 text-center py-8">No loyalty rewards on file for this customer.</p>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="px-8 py-5 bg-slate-800 border-t border-slate-700 flex gap-4">
+          <button
+            onClick={() => { setShowLoyalty(false); setLoyaltyData(null); }}
+            className="flex-1 py-4 bg-slate-700 hover:bg-slate-600 rounded-xl text-lg font-semibold transition"
+          >
+            ← Back
+          </button>
+          <button
+            onClick={() => { setShowLoyalty(false); setShowConfirmation(true); }}
+            disabled={loyaltyLoading}
+            className="flex-1 py-4 bg-green-600 hover:bg-green-500 disabled:opacity-50 rounded-xl text-lg font-bold transition"
+          >
+            Continue to Checkout →
           </button>
         </div>
       </div>
@@ -537,7 +785,7 @@ export default function SaleScreen() {
               No Barcode
             </button>
             <button
-              onClick={() => setShowConfirmation(true)}
+              onClick={handleCheckout}
               disabled={cart.length === 0}
               className="px-10 py-4 bg-green-600 hover:bg-green-500 disabled:opacity-30 disabled:cursor-not-allowed rounded-xl text-lg font-bold transition"
             >

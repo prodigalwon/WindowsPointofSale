@@ -17,6 +17,7 @@ const PRODUCT_FIELDS = [
   { key: "keywords",      label: "Keywords"                      },
   { key: "sale_price",    label: "Sale Price"                    },
   { key: "cost_per_unit", label: "Cost / Unit"                   },
+  { key: "ingredients",   label: "Ingredients"                   },
 ];
 
 const PRICE_FIELDS = new Set(["sale_price", "cost_per_unit"]);
@@ -82,6 +83,7 @@ function autoDetect(headers) {
   match("cost_per_unit", ["cost per unit", "unit cost", "cost price", "cost", "wholesale", "dealer"]);
   match("keywords",      ["keywords", "tags", "search terms"]);
   match("base_unit",     ["base unit", "unit type", "unit"]);
+  match("ingredients",   ["ingredients", "ingredient list", "ingredient"]);
 
   return result;
 }
@@ -100,6 +102,8 @@ function applyMapping(rawRows, mapping) {
           if (!isNaN(num)) ir[fieldKey] = num;
         } else if (fieldKey === "format") {
           ir[fieldKey] = normalizeFormat(raw.trim());
+        } else if (fieldKey === "upc") {
+          ir[fieldKey] = raw.replace(/\D/g, ""); // digits only
         } else {
           ir[fieldKey] = raw.trim();
         }
@@ -107,6 +111,31 @@ function applyMapping(rawRows, mapping) {
       return ir;
     })
     .filter((r) => r.name && String(r.name).trim().length > 0);
+}
+
+// ── Transform for correct mode — requires UPC, not name ──────────────────────
+
+function applyMappingCorrect(rawRows, mapping) {
+  return rawRows
+    .map((row) => {
+      const ir = {};
+      for (const [colIdx, fieldKey] of Object.entries(mapping)) {
+        const raw = row[parseInt(colIdx)] ?? "";
+        if (!raw.trim()) continue;
+        if (PRICE_FIELDS.has(fieldKey)) {
+          const num = parseFloat(raw.replace(/[$,\s]/g, ""));
+          if (!isNaN(num)) ir[fieldKey] = num;
+        } else if (fieldKey === "format") {
+          ir[fieldKey] = normalizeFormat(raw.trim());
+        } else if (fieldKey === "upc") {
+          ir[fieldKey] = raw.replace(/\D/g, ""); // digits only
+        } else {
+          ir[fieldKey] = raw.trim();
+        }
+      }
+      return ir;
+    })
+    .filter((r) => r.upc && String(r.upc).trim().length > 0);
 }
 
 // ── Field chip ────────────────────────────────────────────────────────────────
@@ -131,20 +160,23 @@ function FieldChip({ label, required, onMouseDown, small = false, ghost = false 
 
 // ── Confirmation modal ────────────────────────────────────────────────────────
 
-function ConfirmModal({ rowCount, onConfirm, onCancel }) {
+function ConfirmModal({ rowCount, mode, onConfirm, onCancel }) {
+  const isCorrect = mode === "correct";
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
       <div className="bg-slate-800 border border-slate-600 rounded-2xl shadow-2xl w-full max-w-sm p-8 space-y-5">
         <div>
-          <h3 className="text-xl font-bold text-white">Confirm Import</h3>
+          <h3 className="text-xl font-bold text-white">{isCorrect ? "Confirm Update" : "Confirm Import"}</h3>
           <p className="text-slate-400 text-sm mt-2">
-            This will add{" "}
+            This will {isCorrect ? "update" : "add"}{" "}
             <span className="text-white font-bold">{rowCount}</span>{" "}
-            product{rowCount !== 1 ? "s" : ""} to the database.
+            product{rowCount !== 1 ? "s" : ""} {isCorrect ? "by UPC match" : "to the database"}.
           </p>
-          <p className="text-slate-400 text-sm mt-1">
-            All rows will be inserted, including any with duplicate UPCs or SKUs.
-          </p>
+          {!isCorrect && (
+            <p className="text-slate-400 text-sm mt-1">
+              Existing products with the same SKU will be skipped.
+            </p>
+          )}
         </div>
         <p className="text-amber-300 font-semibold text-sm">Are you sure you want to proceed?</p>
         <div className="flex gap-3">
@@ -284,7 +316,7 @@ export default function ImportManager() {
     setLegacyRows([]);
 
     try {
-      if (mode === "new") {
+      if (mode === "new" || mode === "correct") {
         const data = await invoke("pick_and_preview_excel");
         if (!data) return;
         if (!data.headers.length) { setError("No data found in file."); return; }
@@ -316,6 +348,12 @@ export default function ImportManager() {
         setMsg(`✓ ${count} product(s) imported.`);
         setSheetData(null);
         setMapping({});
+      } else if (mode === "correct") {
+        const mappedRows = applyMappingCorrect(sheetData.rows, mapping);
+        const count = await invoke("update_products_from_import", { rows: mappedRows });
+        setMsg(`✓ ${count} product(s) updated by UPC match.`);
+        setSheetData(null);
+        setMapping({});
       } else {
         const count = await invoke("update_prices_from_import", { rows: legacyRows });
         setMsg(`✓ ${count} product price(s) updated by UPC match.`);
@@ -333,7 +371,11 @@ export default function ImportManager() {
   const assignedKeys   = new Set(Object.values(mapping));
   const unassigned     = PRODUCT_FIELDS.filter((f) => !assignedKeys.has(f.key));
   const nameMapped     = assignedKeys.has("name");
-  const mappedRowCount = sheetData ? applyMapping(sheetData.rows, mapping).length : 0;
+  const upcMapped      = assignedKeys.has("upc");
+  const requiredMapped = mode === "correct" ? upcMapped : nameMapped;
+  const mappedRowCount = sheetData
+    ? (mode === "correct" ? applyMappingCorrect(sheetData.rows, mapping) : applyMapping(sheetData.rows, mapping)).length
+    : 0;
   const previewRows    = sheetData?.rows.slice(0, 6) ?? [];
 
   const ghostField = dragItem
@@ -347,6 +389,7 @@ export default function ImportManager() {
       {confirmOpen && (
         <ConfirmModal
           rowCount={mappedRowCount}
+          mode={mode}
           onConfirm={handleCommit}
           onCancel={() => setConfirmOpen(false)}
         />
@@ -379,9 +422,10 @@ export default function ImportManager() {
           </p>
         </div>
 
-        <div className="flex gap-3">
+        <div className="flex gap-3 flex-wrap">
           {[
             { value: "new",          label: "Add New Products"             },
+            { value: "correct",      label: "Correct Records (by UPC)"    },
             { value: "price_update", label: "Update Prices Only (by UPC)"  },
           ].map(({ value, label }) => (
             <button
@@ -414,8 +458,39 @@ export default function ImportManager() {
         {error && <div className="bg-red-500/10 border border-red-500 rounded-xl px-4 py-3 text-red-300 text-sm">{error}</div>}
       </div>
 
-      {/* ── Column mapping UI (new-products mode) ── */}
-      {mode === "new" && sheetData && (
+      {/* ── Thumbnail batch import ── */}
+      <div className="bg-slate-800 rounded-2xl p-6 space-y-4">
+        <div>
+          <h3 className="text-lg font-bold text-amber-400">Import Thumbnails from Folder</h3>
+          <p className="text-slate-400 text-sm mt-1">
+            Select a folder of product images. Each filename should be the product's UPC
+            (e.g. <span className="text-white font-mono">0123456789012.jpg</span>).
+            Supports PNG, JPG, WEBP, GIF, BMP.
+          </p>
+        </div>
+        <button
+          onClick={async () => {
+            setLoading(true); setMsg(null); setError(null);
+            try {
+              const count = await invoke("import_thumbnails_from_folder");
+              if (count > 0) setMsg(`✓ ${count} thumbnail(s) imported.`);
+              else setMsg("No matching products found in that folder.");
+            } catch (err) { setError(String(err)); }
+            finally { setLoading(false); }
+          }}
+          disabled={loading}
+          className="flex items-center gap-3 px-6 py-3 bg-slate-700 hover:bg-slate-600 border border-slate-500 hover:border-amber-500 rounded-xl font-semibold transition disabled:opacity-50"
+        >
+          <svg className="w-5 h-5 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+              d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
+          </svg>
+          {loading ? "Importing…" : "Choose Folder…"}
+        </button>
+      </div>
+
+      {/* ── Column mapping UI (new-products & correct modes) ── */}
+      {(mode === "new" || mode === "correct") && sheetData && (
         <div className="space-y-4">
 
           {/* Action bar */}
@@ -424,22 +499,24 @@ export default function ImportManager() {
               <p className="font-bold text-slate-200">
                 {sheetData.total_rows} row{sheetData.total_rows !== 1 ? "s" : ""} loaded
                 {" · "}
-                <span className={nameMapped ? "text-green-400" : "text-amber-400"}>
-                  {mappedRowCount} will be imported
+                <span className={requiredMapped ? "text-green-400" : "text-amber-400"}>
+                  {mappedRowCount} will be {mode === "correct" ? "updated" : "imported"}
                 </span>
               </p>
-              {!nameMapped && (
+              {!requiredMapped && (
                 <p className="text-amber-400 text-xs mt-0.5">
-                  Drag "Product Name" onto a column to enable import.
+                  {mode === "correct"
+                    ? 'Drag "UPC" onto a column to enable update.'
+                    : 'Drag "Product Name" onto a column to enable import.'}
                 </p>
               )}
             </div>
             <button
               onClick={() => setConfirmOpen(true)}
-              disabled={!nameMapped || mappedRowCount === 0 || loading}
+              disabled={!requiredMapped || mappedRowCount === 0 || loading}
               className="px-8 py-3 bg-green-600 hover:bg-green-500 disabled:opacity-30 disabled:cursor-not-allowed rounded-xl font-semibold transition"
             >
-              Commit Import →
+              {mode === "correct" ? "Commit Updates →" : "Commit Import →"}
             </button>
           </div>
 

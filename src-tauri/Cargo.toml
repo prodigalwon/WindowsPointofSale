@@ -27,3 +27,4 @@ once_cell = "1"
 calamine = { version = "0.24", features = ["dates"] }
 pdf-extract = "0.7"
 rfd = "0.14"
+zeroize = "1"

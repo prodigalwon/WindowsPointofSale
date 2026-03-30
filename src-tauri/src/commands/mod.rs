@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod analytics;
 pub mod astro;
+pub mod astro_sync;
 pub mod backup;
 pub mod customers;
 pub mod database;
@@ -9,4 +10,5 @@ pub mod ingredients;
 pub mod merge;
 pub mod products;
 pub mod sales;
+pub mod thumbnails;
 pub mod transactions;

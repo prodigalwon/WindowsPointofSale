@@ -4,6 +4,12 @@ html {
   font-size: 160%;
 }
 
+@media (max-width: 1400px) {
+  html {
+    font-size: 120%;
+  }
+}
+
 * {
   box-sizing: border-box;
 }

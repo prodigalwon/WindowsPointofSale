@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 // Fields shown in the merge comparison panel, in display order
@@ -15,6 +15,7 @@ const MERGE_FIELDS = [
   { key: "sale_price",  label: "Sale Price",  price: true  },
   { key: "description", label: "Description", price: false },
   { key: "keywords",    label: "Keywords",    price: false },
+  { key: "ingredients", label: "Ingredients", price: false },
 ];
 
 function fmt(field, product) {
@@ -63,13 +64,15 @@ function MergePanel({ products, onMerged, onCancel }) {
         base_unit:   src("base_unit").base_unit   ?? null,
         description: src("description").description ?? null,
         keywords:    src("keywords").keywords     ?? null,
-        thumbnail:   src("thumbnail").thumbnail   ?? null,
+        thumbnail:   products[0]?.thumbnail ?? null,
         active:      1,
         sale_price:  Number(src("sale_price").sale_price) || 0,
       };
+      const ingredients = src("ingredients")?.ingredients ?? null;
       await invoke("merge_products", {
         sourceIds: products.map((p) => p.id),
         product,
+        ingredients,
       });
       onMerged();
     } catch (err) {
@@ -190,6 +193,50 @@ export default function DuplicatesManager() {
   const [loading, setLoading]   = useState(false);
   const [error, setError]       = useState(null);
   const [merging, setMerging]   = useState(null); // Product[] — the whole duplicate group
+  const [scanMsg, setScanMsg]   = useState(null);
+
+  // USB barcode scanner support
+  const barcodeRef = useRef("");
+  const barcodeTimer = useRef(null);
+
+  const handleKeyDown = useCallback(
+    (e) => {
+      if (merging) return; // don't capture while merge panel is open
+      if (e.key === "Enter") {
+        clearTimeout(barcodeTimer.current);
+        const scanned = barcodeRef.current.trim();
+        barcodeRef.current = "";
+        if (scanned.length > 0) handleBarcodeScan(scanned);
+      } else if (e.key.length === 1) {
+        barcodeRef.current += e.key;
+        clearTimeout(barcodeTimer.current);
+        barcodeTimer.current = setTimeout(() => { barcodeRef.current = ""; }, 100);
+      }
+    },
+    [merging, groups]
+  );
+
+  useEffect(() => {
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [handleKeyDown]);
+
+  async function handleBarcodeScan(upc) {
+    setScanMsg(null);
+    setError(null);
+    try {
+      const products = await invoke("get_duplicates_by_upc", { upc });
+      if (products.length === 0) {
+        setScanMsg(`No products found for UPC: ${upc}`);
+      } else if (products.length === 1) {
+        setScanMsg(`Only one record for UPC ${upc} — no duplicates to merge.`);
+      } else {
+        setMerging(products);
+      }
+    } catch (err) {
+      setError(String(err));
+    }
+  }
 
   async function load() {
     setLoading(true);
@@ -225,7 +272,14 @@ export default function DuplicatesManager() {
           Finds products that share a UPC. Merging creates a new record with your chosen field values,
           reassigns all sales history to it, and deactivates the originals — preserving them for reporting.
         </p>
+        <p className="text-slate-500 text-xs mt-1">
+          You can also scan a barcode to jump directly to that product's duplicates.
+        </p>
       </div>
+
+      {scanMsg && (
+        <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl px-5 py-3 text-amber-300 text-sm">{scanMsg}</div>
+      )}
 
       <button
         onClick={load}

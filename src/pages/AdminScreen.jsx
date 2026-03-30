@@ -9,8 +9,9 @@ import AnalyticsManager from "../components/AnalyticsManager";
 import CustomerAnalyticsManager from "../components/CustomerAnalyticsManager";
 import TransactionsManager from "../components/TransactionsManager";
 import DuplicatesManager from "../components/DuplicatesManager";
+import AstroAdminPanel from "../components/AstroAdminPanel";
 
-const TABS = ["Products", "Customers", "Transactions", "Import", "Duplicates", "Housekeeping", "Analytics", "Database", "Change Password"];
+const TABS = ["Products", "Customers", "Transactions", "Import", "Duplicates", "Housekeeping", "Analytics", "Astro", "Database", "Change Password"];
 
 export default function AdminScreen() {
   const navigate = useNavigate();
@@ -142,6 +143,7 @@ export default function AdminScreen() {
         {activeTab === "Duplicates" && <DuplicatesManager />}
         {activeTab === "Housekeeping" && <HousekeepingManager />}
         {activeTab === "Analytics" && <AnalyticsPanel />}
+        {activeTab === "Astro" && <AstroAdminPanel />}
         {activeTab === "Database" && <DatabaseTools />}
         {activeTab === "Change Password" && <ChangePassword />}
       </div>

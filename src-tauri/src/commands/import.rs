@@ -5,6 +5,95 @@ use calamine::{open_workbook_auto, Data, Reader};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
+// ── Weight extraction from product names ─────────────────────────────────────
+
+/// Parsed weight result.
+struct ExtractedWeight {
+    clean_name: String,
+    value: String,    // just the number, e.g. "4" or "2.82"
+    base_unit: String, // "pounds" or "oz"
+}
+
+/// Try to parse a weight token like "4#", "2.2#", "12oz", "5lb", "5lbs".
+/// Returns (number_str, base_unit) on success.
+fn parse_weight_token(token: &str) -> Option<(&str, &'static str)> {
+    let lower = token.to_lowercase();
+
+    let (num_part_len, unit) = if lower.ends_with('#') {
+        (token.len() - 1, "pounds")
+    } else if lower.ends_with("lbs") {
+        (token.len() - 3, "pounds")
+    } else if lower.ends_with("lb") {
+        (token.len() - 2, "pounds")
+    } else if lower.ends_with("oz") {
+        (token.len() - 2, "oz")
+    } else {
+        return None;
+    };
+
+    let num_str = &token[..num_part_len];
+    let _: f64 = num_str.parse().ok()?; // validate it's a number
+    Some((num_str, unit))
+}
+
+/// Try to pull a weight suffix from the front or back of the product name.
+///
+/// Recognised patterns (case-insensitive, decimal-aware):
+///   "Product 4#"     → weight "4",    base_unit "pounds"
+///   "4# Product"     → weight "4",    base_unit "pounds"
+///   "Product 2.2#"   → weight "2.2",  base_unit "pounds"
+///   "12oz Product"   → weight "12",   base_unit "oz"
+///   "Product 2.82oz" → weight "2.82", base_unit "oz"
+///   "5lb Product"    → weight "5",    base_unit "pounds"
+///
+/// Checks the last token first, then the first token.
+/// The cost_per_unit formula (calculate_cost_per_unit) handles lb→oz
+/// conversion: price ÷ (weight × 16) for pounds, price ÷ weight for oz.
+///
+/// Returns None when neither end matches.
+fn extract_weight_from_name(name: &str) -> Option<ExtractedWeight> {
+    let trimmed = name.trim();
+
+    // Try the last token first
+    if let Some(last_space) = trimmed.rfind(char::is_whitespace) {
+        let suffix = &trimmed[last_space + 1..];
+        let prefix = trimmed[..last_space].trim();
+        if !prefix.is_empty() && !suffix.is_empty() {
+            if let Some((num_str, unit)) = parse_weight_token(suffix) {
+                return Some(ExtractedWeight {
+                    clean_name: prefix.to_string(),
+                    value: num_str.to_string(),
+                    base_unit: unit.to_string(),
+                });
+            }
+        }
+    }
+
+    // Try the first token
+    if let Some(first_space) = trimmed.find(char::is_whitespace) {
+        let prefix = &trimmed[..first_space];
+        let rest = trimmed[first_space + 1..].trim();
+        if !prefix.is_empty() && !rest.is_empty() {
+            if let Some((num_str, unit)) = parse_weight_token(prefix) {
+                return Some(ExtractedWeight {
+                    clean_name: rest.to_string(),
+                    value: num_str.to_string(),
+                    base_unit: unit.to_string(),
+                });
+            }
+        }
+    }
+
+    None
+}
+
+/// Strip all non-digit characters from a UPC string.
+fn scrub_upc(raw: &str) -> String {
+    raw.chars().filter(|c| c.is_ascii_digit()).collect()
+}
+
+// ── Sheet preview types ──────────────────────────────────────────────────────
+
 /// Raw sheet data returned to the frontend before any column mapping.
 /// Headers keep their original casing from the spreadsheet.
 #[derive(Debug, Serialize)]
@@ -78,6 +167,7 @@ pub struct ImportRow {
     pub description: Option<String>,
     pub sale_price: Option<f64>,
     pub cost_per_unit: Option<f64>,
+    pub ingredients: Option<String>,
 }
 
 /// Open a native Windows file picker and parse the selected file.
@@ -125,17 +215,28 @@ pub async fn commit_import(
 
         let sale_price = row.sale_price.unwrap_or(0.0);
 
+        // If weight column wasn't mapped or is empty, try extracting from name
+        let has_weight = row.weight.as_ref().map_or(false, |w| !w.trim().is_empty());
+        let (final_name, extracted_weight, extracted_unit) = if !has_weight {
+            match extract_weight_from_name(&name) {
+                Some(ew) => (ew.clean_name, Some(ew.value), Some(ew.base_unit)),
+                None => (name, None, None),
+            }
+        } else {
+            (name, None, None)
+        };
+
         let product = NewProduct {
             sku: row.sku.filter(|s| !s.trim().is_empty()),
-            upc: row.upc.filter(|s| !s.trim().is_empty()),
-            name,
+            upc: row.upc.map(|s| scrub_upc(&s)).filter(|s| !s.is_empty()),
+            name: final_name,
             description: row.description.filter(|s| !s.trim().is_empty()),
             brand: row.brand.filter(|s| !s.trim().is_empty()),
             flavor: row.flavor.filter(|s| !s.trim().is_empty()),
-            weight: row.weight.filter(|s| !s.trim().is_empty()),
+            weight: row.weight.filter(|s| !s.trim().is_empty()).or(extracted_weight),
             format: row.format.filter(|s| !s.trim().is_empty()),
             category: row.category.filter(|s| !s.trim().is_empty()),
-            base_unit: None,
+            base_unit: extracted_unit,
             keywords: None,
             thumbnail: None,
             active: 1,
@@ -143,7 +244,7 @@ pub async fn commit_import(
         };
 
         let result = sqlx::query(
-            "INSERT INTO products
+            "INSERT OR IGNORE INTO products
              (sku, upc, name, description, brand, flavor, weight, format, category, sale_price)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
@@ -177,6 +278,23 @@ pub async fn commit_import(
                 .execute(&state.db)
                 .await;
             }
+            // Upsert ingredients if provided
+            if let Some(ref ing) = row.ingredients {
+                let ing = ing.trim();
+                if !ing.is_empty() {
+                    let _ = sqlx::query(
+                        "INSERT INTO product_ingredients (product_id, ingredients)
+                         VALUES (?, ?)
+                         ON CONFLICT(product_id) DO UPDATE
+                         SET ingredients = excluded.ingredients,
+                             last_modified = datetime('now')",
+                    )
+                    .bind(product_id)
+                    .bind(ing)
+                    .execute(&state.db)
+                    .await;
+                }
+            }
             inserted += 1;
         }
     }
@@ -194,19 +312,198 @@ pub async fn update_prices_from_import(
     let mut updated = 0;
 
     for row in rows {
-        let Some(upc) = &row.upc else { continue };
+        let Some(raw_upc) = &row.upc else { continue };
+        let upc = scrub_upc(raw_upc);
+        if upc.is_empty() { continue; }
         let Some(price) = row.sale_price else { continue };
 
         let result = sqlx::query(
             "UPDATE products SET sale_price=?, last_modified=datetime('now') WHERE upc=?",
         )
         .bind(price)
-        .bind(upc)
+        .bind(&upc)
         .execute(&state.db)
         .await
         .map_err(|e| e.to_string())?;
 
         if result.rows_affected() > 0 {
+            updated += 1;
+        }
+    }
+
+    Ok(updated)
+}
+
+/// Correct/update existing product records by UPC match.
+/// Every field present in the row (except UPC itself) is overwritten.
+/// Rows without a UPC are skipped. Returns the number of records updated.
+#[tauri::command]
+pub async fn update_products_from_import(
+    rows: Vec<ImportRow>,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    let mut updated = 0;
+
+    for row in rows {
+        let Some(raw_upc) = &row.upc else { continue };
+        let upc = scrub_upc(raw_upc);
+        if upc.is_empty() { continue; }
+
+        // Try extracting weight from name if weight column wasn't provided
+        let has_weight = row.weight.as_ref().map_or(false, |w| !w.trim().is_empty());
+        let extracted = if !has_weight {
+            row.name.as_deref().and_then(extract_weight_from_name)
+        } else {
+            None
+        };
+
+        // Build SET clauses dynamically — only include fields that are present
+        let mut sets: Vec<String> = Vec::new();
+        let mut vals: Vec<String> = Vec::new();
+
+        // If we extracted weight from name, use the cleaned name instead
+        if let Some(ref ew) = extracted {
+            if row.name.is_some() {
+                sets.push("name = ?".to_string());
+                vals.push(ew.clean_name.clone());
+            }
+        } else {
+            if let Some(v) = &row.name {
+                let v = v.trim();
+                if !v.is_empty() {
+                    sets.push("name = ?".to_string());
+                    vals.push(v.to_string());
+                }
+            }
+        }
+
+        macro_rules! push_field {
+            ($field:expr, $col:literal) => {
+                if let Some(v) = &$field {
+                    let v = v.trim();
+                    if !v.is_empty() {
+                        sets.push(format!("{} = ?", $col));
+                        vals.push(v.to_string());
+                    }
+                }
+            };
+        }
+
+        push_field!(row.sku,         "sku");
+        push_field!(row.brand,       "brand");
+        push_field!(row.flavor,      "flavor");
+        push_field!(row.format,      "format");
+        push_field!(row.category,    "category");
+        push_field!(row.description, "description");
+
+        // Weight: use extracted value or the mapped column
+        if let Some(ref ew) = extracted {
+            sets.push("weight = ?".to_string());
+            vals.push(ew.value.clone());
+            sets.push("base_unit = ?".to_string());
+            vals.push(ew.base_unit.clone());
+        } else {
+            push_field!(row.weight, "weight");
+        }
+
+        let sale_price = row.sale_price;
+        if let Some(price) = sale_price {
+            sets.push("sale_price = ?".to_string());
+            vals.push(price.to_string());
+        }
+
+        if sets.is_empty() { continue; }
+
+        sets.push("last_modified = datetime('now')".to_string());
+
+        let sql = format!("UPDATE OR IGNORE products SET {} WHERE upc = ?", sets.join(", "));
+
+        let mut query = sqlx::query(&sql);
+        for v in &vals {
+            query = query.bind(v);
+        }
+        query = query.bind(&upc);
+
+        let result = query.execute(&state.db).await.map_err(|e| e.to_string())?;
+        if result.rows_affected() > 0 {
+            // Recalculate cost_per_unit if we extracted weight
+            if let Some(ref ew) = extracted {
+                let effective_price: Option<f64> = if let Some(p) = sale_price {
+                    Some(p)
+                } else {
+                    sqlx::query_scalar::<_, f64>(
+                        "SELECT sale_price FROM products WHERE upc = ?",
+                    )
+                    .bind(&upc)
+                    .fetch_optional(&state.db)
+                    .await
+                    .ok()
+                    .flatten()
+                };
+
+                if let Some(price) = effective_price {
+                    if let Some(cost) = calculate_cost_per_unit(
+                        price,
+                        Some(&ew.value),
+                        Some(&ew.base_unit),
+                    ) {
+                        let product_id: Option<i64> = sqlx::query_scalar(
+                            "SELECT id FROM products WHERE upc = ?",
+                        )
+                        .bind(&upc)
+                        .fetch_optional(&state.db)
+                        .await
+                        .ok()
+                        .flatten();
+
+                        if let Some(pid) = product_id {
+                            let _ = sqlx::query(
+                                "DELETE FROM product_costs WHERE product_id = ?",
+                            )
+                            .bind(pid)
+                            .execute(&state.db)
+                            .await;
+                            let _ = sqlx::query(
+                                "INSERT INTO product_costs (product_id, cost_per_unit) VALUES (?, ?)",
+                            )
+                            .bind(pid)
+                            .bind(cost)
+                            .execute(&state.db)
+                            .await;
+                        }
+                    }
+                }
+            }
+
+            // Upsert ingredients if provided
+            if let Some(ref ing) = row.ingredients {
+                let ing = ing.trim();
+                if !ing.is_empty() {
+                    let product_id: Option<i64> = sqlx::query_scalar(
+                        "SELECT id FROM products WHERE upc = ?",
+                    )
+                    .bind(&upc)
+                    .fetch_optional(&state.db)
+                    .await
+                    .ok()
+                    .flatten();
+
+                    if let Some(pid) = product_id {
+                        let _ = sqlx::query(
+                            "INSERT INTO product_ingredients (product_id, ingredients)
+                             VALUES (?, ?)
+                             ON CONFLICT(product_id) DO UPDATE
+                             SET ingredients = excluded.ingredients,
+                                 last_modified = datetime('now')",
+                        )
+                        .bind(pid)
+                        .bind(ing)
+                        .execute(&state.db)
+                        .await;
+                    }
+                }
+            }
+
             updated += 1;
         }
     }
@@ -295,7 +592,7 @@ fn parse_excel(path: &std::path::Path) -> Result<Vec<ImportRow>, String> {
 
         results.push(ImportRow {
             name: cell(idx_name),
-            upc: cell(idx_upc),
+            upc: cell(idx_upc).map(|s| scrub_upc(&s)).filter(|s| !s.is_empty()),
             sku: cell(idx_sku),
             brand: cell(idx_brand),
             flavor: cell(idx_flavor),
@@ -305,6 +602,7 @@ fn parse_excel(path: &std::path::Path) -> Result<Vec<ImportRow>, String> {
             description: cell(idx_description),
             sale_price,
             cost_per_unit,
+            ingredients: None,
         });
     }
 
@@ -354,6 +652,7 @@ fn parse_pdf(path: &std::path::Path) -> Result<Vec<ImportRow>, String> {
             description: None,
             sale_price: price,
             cost_per_unit: None,
+            ingredients: None,
         });
     }
 

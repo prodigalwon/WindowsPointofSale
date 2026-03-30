@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 
 // ── ComboBox — free-text input with dropdown suggestions ─────────────────────
 function ComboBox({ value, onChange, options, placeholder, hasError }) {
@@ -58,6 +58,15 @@ const EMPTY_FORM = {
   ingredients: "",
 };
 
+/// Resolve a thumbnail value to a renderable src URL.
+/// Handles: null/empty → null, old base64 data URLs → pass through, new filenames → asset URL.
+function resolveThumbnail(value, dir) {
+  if (!value) return null;
+  if (value.startsWith("data:")) return value; // legacy base64
+  if (!dir) return null;
+  return convertFileSrc(dir + "/" + value);
+}
+
 export default function ProductManager() {
   const [products, setProducts] = useState([]);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -72,8 +81,12 @@ export default function ProductManager() {
   const barcodeRef = useRef("");
   const barcodeTimer = useRef(null);
   const formRef = useRef(null);
+  const [thumbnailsDir, setThumbnailsDir] = useState("");
 
-  useEffect(() => { loadProducts(); }, []);
+  useEffect(() => {
+    loadProducts();
+    invoke("get_thumbnails_dir").then(setThumbnailsDir).catch(() => {});
+  }, []);
 
   async function loadProducts() {
     try {
@@ -526,23 +539,24 @@ export default function ProductManager() {
             <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Thumbnail</label>
             <div className="flex items-center gap-4">
               {form.thumbnail && (
-                <img src={form.thumbnail} alt="thumbnail" className="w-16 h-16 object-cover rounded-lg border border-slate-600" />
+                <img src={resolveThumbnail(form.thumbnail, thumbnailsDir)} alt="thumbnail" className="w-16 h-16 object-cover rounded-lg border border-slate-600" />
               )}
-              <label className="cursor-pointer px-4 py-2 bg-slate-700 hover:bg-slate-600 border border-slate-600 rounded-lg text-sm text-slate-300 transition">
-                {form.thumbnail ? "Change Image" : "Choose Image"}
-                <input
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    const reader = new FileReader();
-                    reader.onload = () => setForm((f) => ({ ...f, thumbnail: reader.result }));
-                    reader.readAsDataURL(file);
+              {editingId ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const filename = await invoke("pick_product_thumbnail", { productId: editingId });
+                      if (filename) setForm((f) => ({ ...f, thumbnail: filename }));
+                    } catch (err) { setMsg(`Thumbnail error: ${err}`); }
                   }}
-                />
-              </label>
+                  className="px-4 py-2 bg-slate-700 hover:bg-slate-600 border border-slate-600 rounded-lg text-sm text-slate-300 transition"
+                >
+                  {form.thumbnail ? "Change Image" : "Choose Image"}
+                </button>
+              ) : (
+                <span className="text-slate-500 text-xs">Save the product first, then add a thumbnail.</span>
+              )}
               {form.thumbnail && (
                 <button type="button" onClick={() => setForm((f) => ({ ...f, thumbnail: "" }))}
                   className="text-slate-500 hover:text-red-400 text-sm transition">Remove</button>

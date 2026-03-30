@@ -1,5 +1,6 @@
 mod commands;
 mod db;
+mod dpapi;
 mod models;
 
 use sqlx::SqlitePool;
@@ -7,6 +8,7 @@ use tauri::Manager;
 
 pub struct AppState {
     pub db: SqlitePool,
+    pub astro: commands::astro::AstroAuth,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -20,10 +22,19 @@ pub fn run() {
                     .await
                     .expect("Failed to initialize database")
             });
-            app.manage(AppState { db });
+            let astro = commands::astro::AstroAuth::new(db.clone());
+            let worker_db = db.clone();
+            let worker_astro = astro.clone();
+            app.manage(AppState {
+                db,
+                astro,
+            });
 
             // Start the 6 PM daily backup scheduler
             commands::backup::start_backup_scheduler(app.handle().clone());
+
+            // Start the Astro Loyalty sync worker
+            commands::astro_sync::start_sync_worker(worker_db, worker_astro);
 
             Ok(())
         })
@@ -71,6 +82,7 @@ pub fn run() {
             commands::import::pick_and_parse_file,
             commands::import::commit_import,
             commands::import::update_prices_from_import,
+            commands::import::update_products_from_import,
             // Analytics
             commands::analytics::get_housekeeping_report,
             commands::analytics::get_product_analytics,
@@ -81,8 +93,17 @@ pub fn run() {
             commands::ingredients::set_product_ingredients,
             commands::ingredients::search_by_ingredients,
             // Astro
-            commands::astro::astro_get_customer,
-            commands::astro::astro_post_sale_delta,
+            commands::astro::astro_save_config,
+            commands::astro::astro_get_config_status,
+            commands::astro::astro_test_auth,
+            commands::astro::astro_get_customer_status,
+            commands::astro::astro_search_customer,
+            commands::astro::astro_search_customer_by_name,
+            commands::astro::astro_add_customer,
+            commands::astro::astro_link_customer,
+            commands::astro::astro_queue_sale,
+            commands::astro::astro_sync_all_customers,
+            commands::astro::astro_get_checkout_loyalty,
             // Transactions
             commands::transactions::search_transactions,
             commands::transactions::void_transaction,
@@ -90,6 +111,11 @@ pub fn run() {
             // Merge
             commands::merge::get_duplicate_products,
             commands::merge::merge_products,
+            commands::merge::get_duplicates_by_upc,
+            // Thumbnails
+            commands::thumbnails::get_thumbnails_dir,
+            commands::thumbnails::pick_product_thumbnail,
+            commands::thumbnails::import_thumbnails_from_folder,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

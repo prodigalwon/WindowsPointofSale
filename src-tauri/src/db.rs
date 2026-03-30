@@ -9,6 +9,7 @@ pub async fn init_db(app: &AppHandle) -> Result<SqlitePool, sqlx::Error> {
         .expect("Failed to resolve app data dir");
 
     fs::create_dir_all(&app_dir).expect("Failed to create app data directory");
+    fs::create_dir_all(app_dir.join("thumbnails")).expect("Failed to create thumbnails directory");
 
     let db_path = app_dir.join("jackie_pos.db");
     let db_url = format!("sqlite://{}?mode=rwc", db_path.to_string_lossy());
@@ -411,6 +412,219 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT OR IGNORE INTO admin_config (id, password_hash)
          VALUES (1, '$2b$12$LQv3c1yqBWVHxkd0LHAkCOYz6TtxMQJqhN8/LewKyNiAYMxRawAey')"
+    )
+    .execute(pool)
+    .await?;
+
+    // Astro Loyalty API credentials — single-row config (id always = 1).
+    // Columns are DPAPI-encrypted BLOBs; the old schema stored plaintext TEXT.
+    // If the old schema is detected, drop it so the user re-enters credentials.
+    let astro_schema: Option<(String,)> = sqlx::query_as(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='astro_config'"
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    let has_old_plaintext_schema = astro_schema
+        .map(|(sql,)| {
+            let lo = sql.to_lowercase();
+            // Old schema has "username" as TEXT (not "username_enc")
+            lo.contains("username   text") || lo.contains("username text")
+        })
+        .unwrap_or(false);
+
+    if has_old_plaintext_schema {
+        // Drop and recreate — user must re-enter credentials after upgrade
+        sqlx::query("DROP TABLE astro_config")
+            .execute(pool)
+            .await?;
+    }
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS astro_config (
+            id             INTEGER PRIMARY KEY CHECK(id = 1),
+            username_enc   BLOB NOT NULL,
+            password_enc   BLOB NOT NULL,
+            client_id_enc  BLOB NOT NULL
+        )"
+    )
+    .execute(pool)
+    .await?;
+
+    // Astro sync queue — pending API operations with retry tracking
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS astro_sync_queue (
+            id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+            queued_at           TEXT    NOT NULL DEFAULT (datetime('now')),
+            operation           TEXT    NOT NULL,
+            customer_id         INTEGER NOT NULL,
+            payload_json        TEXT    NOT NULL,
+            sale_id             TEXT,
+            retry_count         INTEGER NOT NULL DEFAULT 0,
+            last_error          TEXT,
+            last_attempted_at   TEXT,
+            status              TEXT    NOT NULL DEFAULT 'pending'
+        )"
+    )
+    .execute(pool)
+    .await?;
+
+    // Migrate astro_customer_cache: drop stub schema if it has the old points_balance column
+    let has_old_cache: bool = sqlx::query_scalar(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('astro_customer_cache')
+         WHERE name = 'points_balance'"
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap_or(false);
+    if has_old_cache {
+        sqlx::query("DROP TABLE astro_customer_cache")
+            .execute(pool)
+            .await?;
+    }
+
+    // Astro customer cache — full customerRewardStatus response shape
+    // Queryable scalars extracted; full JSON blob also stored for forward-compat.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS astro_customer_cache (
+            customer_id             INTEGER PRIMARY KEY,
+            astro_customer_id       TEXT,
+            first_name              TEXT,
+            last_name               TEXT,
+            email_address           TEXT,
+            phone                   TEXT,
+            address                 TEXT,
+            city                    TEXT,
+            state                   TEXT,
+            zip                     TEXT,
+            customer_url            TEXT,
+            astro_points_balance    INTEGER,
+            -- JSON blobs for nested arrays
+            linked_customer_ids     TEXT,
+            frequent_buyer_rewards  TEXT,
+            astro_offer_rewards     TEXT,
+            astro_points_eligible_rewards TEXT,
+            -- full raw response for forward-compat
+            reward_status_json      TEXT,
+            cached_at               TEXT    NOT NULL
+        )"
+    )
+    .execute(pool)
+    .await?;
+
+    // Astro customer status cache — extended customerStatus response
+    // Includes card data and points transactions; keyed by customer_id.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS astro_customer_status_cache (
+            customer_id             INTEGER PRIMARY KEY,
+            astro_customer_id       TEXT,
+            first_name              TEXT,
+            last_name               TEXT,
+            email_address           TEXT,
+            phone                   TEXT,
+            email_status            TEXT,
+            sms_status              TEXT,
+            -- JSON blobs for nested arrays
+            astro_card_data         TEXT,
+            astro_points_transactions TEXT,
+            -- full raw response
+            customer_status_json    TEXT,
+            cached_at               TEXT    NOT NULL
+        )"
+    )
+    .execute(pool)
+    .await?;
+
+    // Astro transaction log — one row per line-item from addTransactionBatch responses.
+    // Stores IDs needed to call removeTransaction later.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS astro_transaction_log (
+            id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+            sale_id                 TEXT    NOT NULL,
+            customer_id             INTEGER NOT NULL,
+            line_item_index         INTEGER NOT NULL,
+            astro_transaction_id    TEXT,
+            astro_program_id        TEXT,
+            astro_program_title     TEXT,
+            transaction_status      INTEGER,
+            transaction_status_message TEXT,
+            created_at              TEXT    NOT NULL DEFAULT (datetime('now'))
+        )"
+    )
+    .execute(pool)
+    .await?;
+
+    // Astro offer redemptions — one row per redemption from addOfferRedemptionOnly.
+    // astro_reward_id is needed to call removeOfferRedemption later.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS astro_offer_redemptions (
+            id                          INTEGER PRIMARY KEY AUTOINCREMENT,
+            sale_id                     TEXT    NOT NULL,
+            customer_id                 INTEGER NOT NULL,
+            redemption_index            INTEGER NOT NULL,
+            astro_reward_id             TEXT,
+            redemption_status_code      INTEGER,
+            redemption_status_message   TEXT,
+            created_at                  TEXT    NOT NULL DEFAULT (datetime('now'))
+        )"
+    )
+    .execute(pool)
+    .await?;
+
+    // Astro points log — one row per addPointsByDollar response.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS astro_points_log (
+            id                          INTEGER PRIMARY KEY AUTOINCREMENT,
+            sale_id                     TEXT    NOT NULL,
+            customer_id                 INTEGER NOT NULL,
+            astro_points_transaction_id TEXT,
+            astro_points_event_id       TEXT,
+            total_points                INTEGER,
+            created_at                  TEXT    NOT NULL DEFAULT (datetime('now'))
+        )"
+    )
+    .execute(pool)
+    .await?;
+
+    // Astro product map — translates local products.id to the item_code
+    // Astro uses for frequent-buyer tracking.  Not every product has an entry;
+    // addTransactionBatch falls back to UPC/SKU for unmapped products.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS astro_product_map (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id    INTEGER NOT NULL UNIQUE REFERENCES products(id) ON DELETE CASCADE,
+            item_code     TEXT    NOT NULL,
+            last_modified TEXT    NOT NULL DEFAULT (datetime('now'))
+        )"
+    )
+    .execute(pool)
+    .await?;
+
+    // Internal loyalty programs — Jackie's own buy-X-get-1-free framework
+    // for products not covered by Astro.  The qualifying threshold (X) is
+    // intentionally omitted here; add it when the business rules are finalised.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS internal_loyalty_programs (
+            id               INTEGER PRIMARY KEY AUTOINCREMENT,
+            name             TEXT    NOT NULL,
+            free_product_id  INTEGER REFERENCES products(id) ON DELETE SET NULL,
+            active           INTEGER NOT NULL DEFAULT 1,
+            created_at       TEXT    NOT NULL DEFAULT (datetime('now'))
+        )"
+    )
+    .execute(pool)
+    .await?;
+
+    // Internal loyalty punches — one row per qualifying purchase per program.
+    // Count rows per (customer_id, program_id) to determine progress.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS internal_loyalty_punches (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer_id    INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+            program_id     INTEGER NOT NULL REFERENCES internal_loyalty_programs(id) ON DELETE CASCADE,
+            transaction_id INTEGER REFERENCES transactions(id) ON DELETE SET NULL,
+            created_at     TEXT    NOT NULL DEFAULT (datetime('now'))
+        )"
     )
     .execute(pool)
     .await?;
