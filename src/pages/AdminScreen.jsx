@@ -108,7 +108,7 @@ export default function AdminScreen() {
           <span className="bg-amber-500/20 text-amber-300 text-xs px-2 py-1 rounded font-semibold uppercase tracking-wider">
             Admin Mode
           </span>
-          <h2 className="text-xl font-bold text-white">Pro Shop POS — Admin</h2>
+          <h2 className="text-xl font-bold text-white">Oahu Golf POS — Admin</h2>
         </div>
         <button
           onClick={handleExit}

@@ -7,7 +7,7 @@ export default function POSScreen() {
     <div className="flex flex-col h-screen bg-slate-900 text-white">
       {/* Header */}
       <div className="flex items-center justify-between px-8 py-4 bg-slate-800 border-b border-slate-700">
-        <h1 className="text-2xl font-bold tracking-wide text-amber-400">Pro Shop POS</h1>
+        <h1 className="text-2xl font-bold tracking-wide text-amber-400">Oahu Golf POS</h1>
         <button
           onClick={() => navigate("/admin")}
           className="text-sm text-slate-400 hover:text-white border border-slate-600 hover:border-slate-400 px-3 py-1 rounded transition"
@@ -72,7 +72,7 @@ export default function POSScreen() {
 
       {/* Footer */}
       <div className="px-8 py-3 bg-slate-800 border-t border-slate-700 text-center text-slate-500 text-xs">
-        Pro Shop POS • Golf Apparel Point of Sale
+        Oahu Golf Apparel • Point of Sale
       </div>
     </div>
   );

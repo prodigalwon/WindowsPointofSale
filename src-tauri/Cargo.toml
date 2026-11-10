@@ -1,8 +1,8 @@
 [package]
 name = "tauri-app"
 version = "0.1.0"
-description = "Pro Shop POS - Golf Apparel Point of Sale"
-authors = ["Pro Shop POS"]
+description = "Oahu Golf POS - Oahu Golf Apparel Point of Sale"
+authors = ["Oahu Golf Apparel"]
 edition = "2021"
 
 [lib]
