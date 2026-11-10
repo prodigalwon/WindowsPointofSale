@@ -154,6 +154,19 @@ pub struct CustomerDataPoint {
     pub value: f64,
 }
 
+/// One purchase record for the recall/purchase-history view.
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
+pub struct ProductPurchaseRecord {
+    pub transaction_id: i64,
+    pub customer_id: Option<i64>,
+    pub nickname: Option<String>,
+    pub full_name: Option<String>,
+    pub phone: Option<String>,
+    pub email: Option<String>,
+    pub quantity: i64,
+    pub purchased_at: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CartItem {
     pub product_id: i64,

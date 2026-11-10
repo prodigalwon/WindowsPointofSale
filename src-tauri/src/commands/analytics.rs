@@ -1,4 +1,4 @@
-use crate::models::{ActivityDataPoint, CustomerDataPoint, CustomerSummary, HousekeepingRow};
+use crate::models::{ActivityDataPoint, CustomerDataPoint, CustomerSummary, HousekeepingRow, ProductPurchaseRecord};
 use crate::AppState;
 use tauri::State;
 
@@ -154,6 +154,41 @@ pub async fn get_top_customers(
     .bind(&since)
     .bind(&since)
     .bind(limit)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Returns every purchase of a product — who bought it, when, and how many.
+/// Useful for product recalls. Includes guest transactions (customer_id NULL).
+/// Ordered most-recent first.
+#[tauri::command]
+pub async fn get_product_purchase_history(
+    state: State<'_, AppState>,
+    product_id: i64,
+    since: Option<String>,
+) -> Result<Vec<ProductPurchaseRecord>, String> {
+    sqlx::query_as::<_, ProductPurchaseRecord>(
+        "SELECT
+             t.id           AS transaction_id,
+             t.customer_id,
+             c.nickname,
+             c.full_name,
+             c.phone,
+             c.email,
+             ti.quantity,
+             t.created_at   AS purchased_at
+         FROM transaction_items ti
+         JOIN transactions t ON ti.transaction_id = t.id
+         LEFT JOIN customers c ON t.customer_id = c.id
+         WHERE ti.product_id = ?
+           AND t.voided = 0
+           AND (? IS NULL OR t.created_at >= ?)
+         ORDER BY t.created_at DESC",
+    )
+    .bind(product_id)
+    .bind(&since)
+    .bind(&since)
     .fetch_all(&state.db)
     .await
     .map_err(|e| e.to_string())

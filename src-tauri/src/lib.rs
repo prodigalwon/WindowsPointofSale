@@ -88,6 +88,7 @@ pub fn run() {
             commands::analytics::get_product_analytics,
             commands::analytics::get_top_customers,
             commands::analytics::get_customer_analytics,
+            commands::analytics::get_product_purchase_history,
             // Ingredients
             commands::ingredients::get_product_ingredients,
             commands::ingredients::set_product_ingredients,

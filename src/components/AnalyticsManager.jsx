@@ -62,7 +62,9 @@ function buildChartData(productDataMap, products, activeSeries, allTime, num, un
   const labels = [...labelSet].sort();
 
   // Build one series entry per product × activeSeries key
+  // Each combination gets its own color index so lines are visually distinct
   const series = [];
+  let colorIdx = 0;
   for (let pi = 0; pi < products.length; pi++) {
     const p = products[pi];
     const m = bucketed.get(p.id);
@@ -71,7 +73,7 @@ function buildChartData(productDataMap, products, activeSeries, allTime, num, un
         productId:   p.id,
         productName: p.name + (p.flavor ? ` (${p.flavor})` : "") + (p.weight ? ` ${p.weight}` : ""),
         key,
-        colorIdx:    pi,
+        colorIdx:    colorIdx++,
         values:      labels.map((l) => m.get(l)?.[key] ?? 0),
       });
     }
@@ -90,6 +92,13 @@ const PALETTE = [
   "#f43f5e", // rose
   "#3b82f6", // blue
   "#fb923c", // orange
+  "#ec4899", // pink
+  "#06b6d4", // cyan
+  "#84cc16", // lime
+  "#a855f7", // purple
+  "#ef4444", // red
+  "#10b981", // emerald
+  "#eab308", // yellow
 ];
 
 const SERIES_DASH = {
@@ -254,6 +263,11 @@ export default function AnalyticsManager() {
   const [num, setNum]         = useState("30");
   const [unit, setUnit]       = useState("days");
 
+  // Purchase history (recall view)
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyData, setHistoryData] = useState({});
+  const [historyLoading, setHistoryLoading] = useState(false);
+
   // Loading/error
   const [loading, setLoading] = useState(false);
   const [error, setError]     = useState(null);
@@ -296,6 +310,22 @@ export default function AnalyticsManager() {
   function removeProduct(id) {
     setSelectedProducts((prev) => prev.filter((p) => p.id !== id));
     setProductData((prev) => { const n = { ...prev }; delete n[id]; return n; });
+    setHistoryData((prev) => { const n = { ...prev }; delete n[id]; return n; });
+  }
+
+  async function loadPurchaseHistory() {
+    setShowHistory(true);
+    setHistoryLoading(true);
+    const since = computeSince(allTime, num, unit);
+    try {
+      const entries = await Promise.all(
+        selectedProducts.map((p) =>
+          invoke("get_product_purchase_history", { productId: p.id, since }).then((d) => [p.id, d])
+        )
+      );
+      setHistoryData(Object.fromEntries(entries));
+    } catch (_) {}
+    setHistoryLoading(false);
   }
 
   // Close dropdown on outside click
@@ -536,6 +566,72 @@ export default function AnalyticsManager() {
               )}
             </>
           )}
+        </div>
+      )}
+
+      {/* Purchase history / recall section */}
+      {selectedProducts.length > 0 && (
+        <div className="bg-slate-800 border border-slate-700 rounded-2xl px-6 py-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h4 className="font-bold text-slate-200">Purchase History</h4>
+              <p className="text-slate-500 text-xs mt-0.5">Who purchased these items — useful for recalls and outreach.</p>
+            </div>
+            <button
+              onClick={loadPurchaseHistory}
+              disabled={historyLoading}
+              className="px-5 py-2 bg-amber-600 hover:bg-amber-500 disabled:opacity-50 rounded-xl text-sm font-semibold transition"
+            >
+              {historyLoading ? "Loading…" : showHistory ? "Refresh" : "Show Buyers"}
+            </button>
+          </div>
+
+          {showHistory && !historyLoading && selectedProducts.map((p, pi) => {
+            const rows = historyData[p.id] ?? [];
+            const color = PALETTE[pi % PALETTE.length];
+            return (
+              <div key={p.id} className="space-y-2">
+                <p className="text-sm font-semibold" style={{ color }}>
+                  {p.name}{p.flavor ? ` · ${p.flavor}` : ""}{p.weight ? ` ${p.weight}` : ""}
+                  <span className="text-slate-500 font-normal ml-2">({rows.length} purchase{rows.length !== 1 ? "s" : ""})</span>
+                </p>
+                {rows.length === 0 ? (
+                  <p className="text-slate-600 text-xs pl-3">No purchases in this period.</p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-b border-slate-700 text-xs text-slate-500 uppercase tracking-wider">
+                          <th className="py-2 px-3 text-left">Customer</th>
+                          <th className="py-2 px-3 text-left">Phone</th>
+                          <th className="py-2 px-3 text-left">Email</th>
+                          <th className="py-2 px-3 text-right">Qty</th>
+                          <th className="py-2 px-3 text-left">Date</th>
+                          <th className="py-2 px-3 text-left">Txn #</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rows.map((r, i) => (
+                          <tr key={i} className="border-b border-slate-700/50 hover:bg-slate-700/20">
+                            <td className="py-1.5 px-3 text-white">
+                              {r.nickname ?? r.full_name ?? <span className="text-slate-500 italic">Guest</span>}
+                            </td>
+                            <td className="py-1.5 px-3 text-slate-400 font-mono text-xs">{r.phone ?? "—"}</td>
+                            <td className="py-1.5 px-3 text-slate-400 text-xs">{r.email ?? "—"}</td>
+                            <td className="py-1.5 px-3 text-right text-white font-semibold">{r.quantity}</td>
+                            <td className="py-1.5 px-3 text-slate-400 text-xs whitespace-nowrap">
+                              {r.purchased_at?.slice(0, 16).replace("T", " ")}
+                            </td>
+                            <td className="py-1.5 px-3 text-slate-500 text-xs font-mono">#{r.transaction_id}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 
