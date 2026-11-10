@@ -1,6 +1,6 @@
 # Point of Sale
 
-A desktop point-of-sale and inventory management system built for **Pet Supply**, powered by Tauri (Rust + React) with a local SQLite database. Designed for barcode-driven checkout workflows, customer loyalty tracking, and deep inventory analytics — no internet connection required.
+A desktop point-of-sale and inventory management system built for a **golf apparel** retailer (forked from a pet-supply POS), powered by Tauri (Rust + React) with a local SQLite database. Designed for barcode-driven checkout workflows, customer loyalty tracking, and deep inventory analytics — no internet connection required.
 
 ---
 

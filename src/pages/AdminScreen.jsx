@@ -108,7 +108,7 @@ export default function AdminScreen() {
           <span className="bg-amber-500/20 text-amber-300 text-xs px-2 py-1 rounded font-semibold uppercase tracking-wider">
             Admin Mode
           </span>
-          <h2 className="text-xl font-bold text-white">Jackie POS — Admin</h2>
+          <h2 className="text-xl font-bold text-white">Pro Shop POS — Admin</h2>
         </div>
         <button
           onClick={handleExit}
@@ -286,7 +286,7 @@ function DatabaseTools() {
         <div>
           <h3 className="text-lg font-bold text-amber-400">Database Tools</h3>
           <p className="text-slate-400 text-sm mt-1">
-            Back up and restore the local Jackie POS database.
+            Back up and restore the local POS database.
           </p>
         </div>
 

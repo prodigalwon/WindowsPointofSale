@@ -211,7 +211,7 @@ export default function AstroAdminPanel() {
       <div className="bg-slate-800 rounded-2xl p-6 space-y-2">
         <h3 className="text-lg font-bold text-amber-400">Internal Loyalty Programs</h3>
         <p className="text-slate-400 text-sm">
-          Jackie's own buy-X-get-1-free framework for products not covered by Astro
+          the store's own buy-X-get-1-free framework for products not covered by Astro
           (e.g. house-brand food, accessories). Punch cards track qualifying purchases
           per customer per program. Program management and threshold configuration coming soon.
         </p>

@@ -600,7 +600,7 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     .execute(pool)
     .await?;
 
-    // Internal loyalty programs — Jackie's own buy-X-get-1-free framework
+    // Internal loyalty programs — the store's own buy-X-get-1-free framework
     // for products not covered by Astro.  The qualifying threshold (X) is
     // intentionally omitted here; add it when the business rules are finalised.
     sqlx::query(

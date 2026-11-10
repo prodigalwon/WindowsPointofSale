@@ -21,7 +21,7 @@ mod mac {
     use security_framework::passwords::{get_generic_password, set_generic_password};
     use zeroize::Zeroizing;
 
-    const SERVICE: &str = "com.chowhound.jackie-pos";
+    const SERVICE: &str = "com.proshop.pos";
     const ACCOUNT: &str = "secret-encryption-key";
     const NONCE_LEN: usize = 12;
 

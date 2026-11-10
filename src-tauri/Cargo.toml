@@ -1,8 +1,8 @@
 [package]
 name = "tauri-app"
 version = "0.1.0"
-description = "Jackie POS - Pet Store Point of Sale"
-authors = ["Jackie POS"]
+description = "Pro Shop POS - Golf Apparel Point of Sale"
+authors = ["Pro Shop POS"]
 edition = "2021"
 
 [lib]
