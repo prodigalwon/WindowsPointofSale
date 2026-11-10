@@ -1,6 +1,8 @@
 mod commands;
 mod db;
+#[cfg(windows)]
 mod dpapi;
+mod secret;
 mod models;
 
 use sqlx::SqlitePool;

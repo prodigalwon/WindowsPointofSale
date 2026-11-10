@@ -11,8 +11,12 @@ const BACKUP_HOUR: u32 = 18; // 6 PM
 
 #[derive(Clone, Serialize)]
 pub struct DriveInfo {
-    pub letter: String, // "E"
-    pub root: String,   // "E:\\"
+    /// Stable id saved as the preferred drive. Windows: "E". macOS: volume name.
+    pub letter: String,
+    /// Directory the backup file is written into. Windows: "E:\\". macOS: "/Volumes/NAME".
+    pub root: String,
+    /// Human-readable location for the UI. Windows: "E:". macOS: "/Volumes/NAME".
+    pub location: String,
     pub label: String,  // volume label, or "USB Drive" if blank
     pub free_gb: f64,   // free space rounded to 1 decimal
 }
@@ -31,6 +35,7 @@ pub struct BackupResult {
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
 /// Query all removable drives with label and free space via PowerShell.
+#[cfg(windows)]
 fn find_drives() -> Vec<DriveInfo> {
     let output = std::process::Command::new("powershell")
         .args([
@@ -61,6 +66,7 @@ fn find_drives() -> Vec<DriveInfo> {
                     Some(DriveInfo {
                         letter,
                         root,
+                        location: device_id.to_string(),
                         label: if vol_name.is_empty() {
                             "USB Drive".to_string()
                         } else {
@@ -72,6 +78,144 @@ fn find_drives() -> Vec<DriveInfo> {
                 .collect()
         }
         Err(_) => vec![],
+    }
+}
+
+/// Run `diskutil info <target>` and return its text output.
+#[cfg(target_os = "macos")]
+fn diskutil_info(target: &str) -> Option<String> {
+    let out = std::process::Command::new("diskutil")
+        .args(["info", target])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Value of a `Key:   value` line in diskutil output.
+#[cfg(target_os = "macos")]
+fn diskutil_field<'a>(info: &'a str, key: &str) -> Option<&'a str> {
+    info.lines().find_map(|l| {
+        let (k, v) = l.trim().split_once(':')?;
+        (k.trim() == key).then(|| v.trim())
+    })
+}
+
+/// List external / removable volumes mounted under /Volumes.
+#[cfg(target_os = "macos")]
+fn find_drives() -> Vec<DriveInfo> {
+    let Ok(entries) = std::fs::read_dir("/Volumes") else {
+        return vec![];
+    };
+    entries
+        .filter_map(|e| e.ok())
+        .filter_map(|entry| {
+            // The boot volume appears as a symlink to "/" — skip it.
+            if entry.file_type().ok()?.is_symlink() {
+                return None;
+            }
+            let root = entry.path().to_string_lossy().to_string();
+            let info = diskutil_info(&root)?;
+
+            if diskutil_field(&info, "Protocol") == Some("Disk Image") {
+                return None; // a mounted .dmg, not a real drive
+            }
+            let external = diskutil_field(&info, "Device Location") == Some("External")
+                || diskutil_field(&info, "Removable Media") == Some("Removable");
+            if !external {
+                return None;
+            }
+
+            // e.g. "Volume Free Space:  15.5 GB (15523456789 Bytes) (exactly ...)"
+            let free_bytes: u64 = diskutil_field(&info, "Volume Free Space")
+                .or_else(|| diskutil_field(&info, "Container Free Space"))
+                .and_then(|v| v.split('(').nth(1))
+                .and_then(|v| v.split_whitespace().next())
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+
+            let name = entry.file_name().to_string_lossy().to_string();
+            Some(DriveInfo {
+                letter: name.clone(),
+                location: root.clone(),
+                root,
+                label: if name.is_empty() { "USB Drive".to_string() } else { name },
+                free_gb: (free_bytes as f64 / 1_073_741_824.0 * 10.0).round() / 10.0,
+            })
+        })
+        .collect()
+}
+
+/// Preferred-drive id for a drive root chosen in the UI.
+fn drive_id_from_root(root: &str) -> String {
+    #[cfg(windows)]
+    {
+        root.chars().next().unwrap_or('E').to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        std::path::Path::new(root)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| root.to_string())
+    }
+}
+
+/// Quick-format a removable drive to FAT32 labelled BACKUP.
+/// Returns the root to write to afterwards (on macOS the mount path changes).
+#[cfg(windows)]
+fn format_drive(drive_root: &str) -> Result<String, String> {
+    let letter = drive_root.chars().next().unwrap_or('E');
+    let ps_cmd = format!(
+        "Format-Volume -DriveLetter '{letter}' -FileSystem FAT32 \
+         -NewFileSystemLabel 'BACKUP' -Force -Confirm:$false"
+    );
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", &ps_cmd])
+        .output()
+        .map_err(|e| format!("Could not run format command: {e}"))?;
+    if !out.status.success() {
+        return Err(command_error(&out));
+    }
+    Ok(drive_root.to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn format_drive(drive_root: &str) -> Result<String, String> {
+    // Safety: only ever erase a volume we ourselves identified as external.
+    if !find_drives().iter().any(|d| d.root == drive_root) {
+        return Err("that drive is not a connected removable drive".to_string());
+    }
+    let info = diskutil_info(drive_root).ok_or("drive is no longer available")?;
+    let device = diskutil_field(&info, "Device Identifier")
+        .ok_or("could not identify the drive")?
+        .to_string();
+
+    let out = std::process::Command::new("diskutil")
+        .args(["eraseVolume", "FAT32", "BACKUP", &device])
+        .output()
+        .map_err(|e| format!("Could not run format command: {e}"))?;
+    if !out.status.success() {
+        return Err(command_error(&out));
+    }
+
+    // The volume remounts under its new name (normally /Volumes/BACKUP).
+    diskutil_info(&device)
+        .as_deref()
+        .and_then(|i| diskutil_field(i, "Mount Point"))
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "drive was formatted but did not remount".to_string())
+}
+
+fn command_error(out: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !stderr.trim().is_empty() {
+        stderr.trim().to_string()
+    } else {
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 }
 
@@ -221,8 +365,7 @@ pub async fn backup_to_specific_drive(
     state: tauri::State<'_, AppState>,
     drive_root: String,
 ) -> Result<BackupResult, String> {
-    let letter = drive_root.chars().next().unwrap_or('E').to_string();
-    save_preferred_drive(&state.db, &letter).await;
+    save_preferred_drive(&state.db, &drive_id_from_root(&drive_root)).await;
 
     Ok(match copy_db_to_drive(&app, &drive_root) {
         Ok(dest) => BackupResult {
@@ -258,27 +401,9 @@ pub async fn format_and_retry_backup(
     app: AppHandle,
     drive_root: String,
 ) -> Result<BackupResult, String> {
-    let letter = drive_root.chars().next().unwrap_or('E');
-
-    let ps_cmd = format!(
-        "Format-Volume -DriveLetter '{letter}' -FileSystem FAT32 \
-         -NewFileSystemLabel 'BACKUP' -Force -Confirm:$false"
-    );
-
-    let format_out = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-Command", &ps_cmd])
-        .output()
-        .map_err(|e| format!("Could not run format command: {e}"))?;
-
-    if !format_out.status.success() {
-        let stderr = String::from_utf8_lossy(&format_out.stderr);
-        let stdout = String::from_utf8_lossy(&format_out.stdout);
-        let detail = if !stderr.trim().is_empty() {
-            stderr.trim().to_string()
-        } else {
-            stdout.trim().to_string()
-        };
-        return Ok(BackupResult {
+    let drive_root = match format_drive(&drive_root) {
+        Ok(new_root) => new_root,
+        Err(detail) => return Ok(BackupResult {
             success: false,
             path: None,
             message: format!(
@@ -287,8 +412,8 @@ pub async fn format_and_retry_backup(
             ),
             kind: "drive-error".to_string(),
             drives: vec![],
-        });
-    }
+        }),
+    };
 
     Ok(match copy_db_to_drive(&app, &drive_root) {
         Ok(dest) => BackupResult {

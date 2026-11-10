@@ -335,7 +335,7 @@ function DatabaseTools() {
                   className="w-full flex items-center justify-between px-4 py-3 bg-slate-700 hover:bg-green-800 border border-slate-600 hover:border-green-500 rounded-xl text-sm transition disabled:opacity-50"
                 >
                   <span className="font-semibold text-white">{drive.label}</span>
-                  <span className="text-slate-400">{drive.letter}: &nbsp;·&nbsp; {drive.free_gb} GB free</span>
+                  <span className="text-slate-400">{drive.location} &nbsp;·&nbsp; {drive.free_gb} GB free</span>
                 </button>
               ))}
               <button

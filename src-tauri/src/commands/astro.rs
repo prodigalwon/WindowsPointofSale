@@ -4,7 +4,7 @@
 //! The active token is cached in memory inside `AstroAuth`, which is
 //! stored in AppState and shared (via Clone) with the background sync worker.
 
-use crate::dpapi;
+use crate::secret;
 use crate::AppState;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -85,15 +85,15 @@ impl AstroAuth {
 
         // Decrypt — Zeroizing<String> zeroes memory when dropped
         let username = Zeroizing::new(
-            String::from_utf8(dpapi::decrypt(&username_enc)?)
+            String::from_utf8(secret::decrypt(&username_enc)?)
                 .map_err(|e| format!("username decode error: {}", e))?,
         );
         let password = Zeroizing::new(
-            String::from_utf8(dpapi::decrypt(&password_enc)?)
+            String::from_utf8(secret::decrypt(&password_enc)?)
                 .map_err(|e| format!("password decode error: {}", e))?,
         );
         let client_id = Zeroizing::new(
-            String::from_utf8(dpapi::decrypt(&client_id_enc)?)
+            String::from_utf8(secret::decrypt(&client_id_enc)?)
                 .map_err(|e| format!("client_id decode error: {}", e))?,
         );
 
@@ -349,7 +349,7 @@ pub async fn get_valid_token(state: &AppState) -> Result<String, String> {
 // ---------------------------------------------------------------------------
 
 /// Save (or replace) Astro API credentials.
-/// Each value is DPAPI-encrypted before being stored as a BLOB.
+/// Each value is encrypted (DPAPI on Windows, Keychain-keyed AES on macOS) before being stored as a BLOB.
 #[tauri::command]
 pub async fn astro_save_config(
     username: String,
@@ -357,9 +357,9 @@ pub async fn astro_save_config(
     client_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let username_enc = dpapi::encrypt(username.as_bytes())?;
-    let password_enc = dpapi::encrypt(password.as_bytes())?;
-    let client_id_enc = dpapi::encrypt(client_id.as_bytes())?;
+    let username_enc = secret::encrypt(username.as_bytes())?;
+    let password_enc = secret::encrypt(password.as_bytes())?;
+    let client_id_enc = secret::encrypt(client_id.as_bytes())?;
 
     // Zero plaintext immediately after encryption
     let username = Zeroizing::new(username);
@@ -405,9 +405,9 @@ pub async fn astro_get_config_status(
 
     Ok(match row {
         Some((username_enc, client_id_enc)) => {
-            let username = String::from_utf8(dpapi::decrypt(&username_enc)?)
+            let username = String::from_utf8(secret::decrypt(&username_enc)?)
                 .unwrap_or_default();
-            let client_id = String::from_utf8(dpapi::decrypt(&client_id_enc)?)
+            let client_id = String::from_utf8(secret::decrypt(&client_id_enc)?)
                 .unwrap_or_default();
             AstroConfigStatus {
                 configured: true,
