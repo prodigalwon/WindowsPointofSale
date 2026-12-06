@@ -624,6 +624,181 @@ async fn pull_shopify_products(
     Ok(summary)
 }
 
+// ── Discount code pull ────────────────────────────────────────────────────────
+
+#[derive(Debug, Serialize, Default)]
+pub struct DiscountPullSummary {
+    pub imported: i64,
+    pub skipped: i64,
+}
+
+#[tauri::command]
+pub async fn sync_pull_discounts(
+    state: State<'_, AppState>,
+) -> Result<DiscountPullSummary, String> {
+    let (provider, domain, token) = load_config(&state.db).await?;
+    let started_at = now_iso();
+
+    let result = match provider.as_str() {
+        "shopify" => pull_shopify_discounts(&state.db, &domain, &token).await,
+        other => Err(format!("Provider {other} is not implemented yet")),
+    };
+
+    match &result {
+        Ok(s) => {
+            write_log(
+                &state.db, &provider, "pull", "discounts", "ok",
+                &format!("{} code(s) imported, {} unsupported type(s) skipped", s.imported, s.skipped),
+                s.imported, &started_at,
+            ).await;
+        }
+        Err(e) => {
+            write_log(&state.db, &provider, "pull", "discounts", "error", e, 0, &started_at).await;
+        }
+    }
+    result
+}
+
+/// Pull basic code discounts (percentage or fixed-amount off an order) via
+/// the GraphQL Admin API. Complex types (free shipping, buy-X-get-Y) are
+/// counted as skipped — they need cashier judgment anyway.
+async fn pull_shopify_discounts(
+    db: &sqlx::SqlitePool,
+    domain: &str,
+    token: &str,
+) -> Result<DiscountPullSummary, String> {
+    let query = r#"{
+      codeDiscountNodes(first: 100) {
+        nodes {
+          id
+          codeDiscount {
+            __typename
+            ... on DiscountCodeBasic {
+              title
+              status
+              startsAt
+              endsAt
+              codes(first: 20) { nodes { code } }
+              customerGets {
+                value {
+                  __typename
+                  ... on DiscountPercentage { percentage }
+                  ... on DiscountAmount { amount { amount } }
+                }
+              }
+            }
+          }
+        }
+      }
+    }"#;
+
+    let resp = reqwest::Client::new()
+        .post(format!(
+            "https://{domain}/admin/api/{SHOPIFY_API_VERSION}/graphql.json"
+        ))
+        .header("X-Shopify-Access-Token", token)
+        .json(&serde_json::json!({ "query": query }))
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach Shopify: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Shopify rejected the request ({}). The app may be missing the read_discounts scope.",
+            resp.status()
+        ));
+    }
+
+    let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+    if let Some(errors) = body["errors"].as_array() {
+        if !errors.is_empty() {
+            let msg = errors[0]["message"].as_str().unwrap_or("GraphQL error");
+            return Err(format!(
+                "Shopify error: {msg}. The app likely needs the read_discounts scope \
+                 (add it, reinstall the app, then Test Connection)."
+            ));
+        }
+    }
+
+    let mut summary = DiscountPullSummary::default();
+    let nodes = body["data"]["codeDiscountNodes"]["nodes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+
+    for node in &nodes {
+        let external_id = node["id"].as_str().unwrap_or("").to_string();
+        let d = &node["codeDiscount"];
+        if d["__typename"].as_str() != Some("DiscountCodeBasic") {
+            summary.skipped += 1;
+            continue;
+        }
+
+        let value = &d["customerGets"]["value"];
+        let (discount_type, amount) = match value["__typename"].as_str() {
+            Some("DiscountPercentage") => (
+                "percent",
+                value["percentage"].as_f64().unwrap_or(0.0) * 100.0,
+            ),
+            Some("DiscountAmount") => (
+                "fixed",
+                value["amount"]["amount"]
+                    .as_str()
+                    .and_then(|s| s.parse().ok())
+                    .or_else(|| value["amount"]["amount"].as_f64())
+                    .unwrap_or(0.0),
+            ),
+            _ => {
+                summary.skipped += 1;
+                continue;
+            }
+        };
+        if amount <= 0.0 {
+            summary.skipped += 1;
+            continue;
+        }
+
+        let active = d["status"].as_str() == Some("ACTIVE");
+        let title = d["title"].as_str().unwrap_or("");
+        let starts_at = d["startsAt"].as_str();
+        let ends_at = d["endsAt"].as_str();
+
+        for code_node in d["codes"]["nodes"].as_array().cloned().unwrap_or_default() {
+            let Some(code) = code_node["code"].as_str().filter(|c| !c.is_empty()) else {
+                continue;
+            };
+            sqlx::query(
+                "INSERT INTO promo_codes
+                    (code, description, discount_type, value, active, starts_at, ends_at, source, external_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 'shopify', ?)
+                 ON CONFLICT(code) DO UPDATE SET
+                    description = excluded.description,
+                    discount_type = excluded.discount_type,
+                    value = excluded.value,
+                    active = excluded.active,
+                    starts_at = excluded.starts_at,
+                    ends_at = excluded.ends_at,
+                    source = 'shopify',
+                    external_id = excluded.external_id",
+            )
+            .bind(code)
+            .bind(if title.is_empty() { None } else { Some(title) })
+            .bind(discount_type)
+            .bind(amount)
+            .bind(active as i64)
+            .bind(starts_at)
+            .bind(ends_at)
+            .bind(&external_id)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+            summary.imported += 1;
+        }
+    }
+
+    Ok(summary)
+}
+
 // ── Sync history ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize, sqlx::FromRow)]

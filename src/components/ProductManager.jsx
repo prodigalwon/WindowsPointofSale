@@ -76,6 +76,8 @@ export default function ProductManager() {
   const [errors, setErrors] = useState({});
   const [msg, setMsg] = useState(null);
   const [search, setSearch] = useState("");
+  // "all" | "active" | "inactive"
+  const [statusFilter, setStatusFilter] = useState("all");
   // { type: "found" | "new", text: string } — result of last scan
   const [scanStatus, setScanStatus] = useState(null);
   const [copyingFrom, setCopyingFrom] = useState(null); // product name being copied
@@ -320,6 +322,8 @@ export default function ProductManager() {
 
   const normalizeUpc = (s) => s.replace(/^0+/, "") || "0";
   const filtered = products.filter((p) => {
+    if (statusFilter === "active" && !p.active) return false;
+    if (statusFilter === "inactive" && p.active) return false;
     const q = search.toLowerCase();
     return (
       (p.name ?? "").toLowerCase().includes(q) ||
@@ -634,8 +638,29 @@ export default function ProductManager() {
       {/* ── Product list ── */}
       <div className="bg-slate-800 rounded-2xl p-6">
         <div className="flex justify-between items-center mb-4">
-          <h3 className="text-lg font-bold text-slate-200">All Products ({products.length})</h3>
-          <p className="text-slate-500 text-xs">Use the search bar above to filter</p>
+          <h3 className="text-lg font-bold text-slate-200">
+            Products ({filtered.length}{filtered.length !== products.length ? ` of ${products.length}` : ""})
+          </h3>
+          <div className="flex items-center gap-2">
+            {[
+              ["all", "All"],
+              ["active", "Active"],
+              ["inactive", "Inactive"],
+            ].map(([value, label]) => (
+              <button
+                key={value}
+                onClick={() => setStatusFilter(value)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition border ${
+                  statusFilter === value
+                    ? "bg-amber-600/20 border-amber-500 text-amber-300"
+                    : "bg-slate-700 border-slate-600 text-slate-400 hover:text-white"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+            <p className="text-slate-500 text-xs ml-2">Search bar above also filters</p>
+          </div>
         </div>
 
         <div className="space-y-2">

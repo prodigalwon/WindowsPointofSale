@@ -185,6 +185,9 @@ pub struct NewTransaction {
     pub items: Vec<CartItem>,
     pub tax: f64,
     pub reward_redeemed: bool,
+    /// Validated server-side; discount is recomputed there, never trusted.
+    #[serde(default)]
+    pub promo_code: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
@@ -192,11 +195,28 @@ pub struct Transaction {
     pub id: i64,
     pub customer_id: Option<i64>,
     pub subtotal: f64,
+    pub discount: f64,
+    pub promo_code: Option<String>,
     pub tax: f64,
     pub total: f64,
     pub points_earned: f64,
     pub reward_redeemed: i64,
     pub voided: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
+pub struct PromoCode {
+    pub id: i64,
+    pub code: String,
+    pub description: Option<String>,
+    pub discount_type: String,
+    pub value: f64,
+    pub active: i64,
+    pub starts_at: Option<String>,
+    pub ends_at: Option<String>,
+    pub source: String,
+    pub external_id: Option<String>,
     pub created_at: String,
 }
 
@@ -217,6 +237,8 @@ pub struct TransactionDetail {
     pub customer_id: Option<i64>,
     pub customer_name: Option<String>,
     pub subtotal: f64,
+    pub discount: f64,
+    pub promo_code: Option<String>,
     pub tax: f64,
     pub total: f64,
     pub points_earned: f64,

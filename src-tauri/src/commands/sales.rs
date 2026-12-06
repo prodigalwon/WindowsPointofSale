@@ -12,23 +12,37 @@ pub async fn submit_transaction(
     transaction: NewTransaction,
     state: State<'_, AppState>,
 ) -> Result<Transaction, String> {
-    let mut tx = state.db.begin().await.map_err(|e| e.to_string())?;
-
     let subtotal: f64 = transaction
         .items
         .iter()
         .map(|i| i.sale_price * i.quantity as f64)
         .sum();
 
-    let total = subtotal + transaction.tax;
+    // Re-validate the promo code and recompute the discount server-side —
+    // the UI's preview amount is never trusted.
+    let (promo_code, discount) = match transaction.promo_code.as_deref() {
+        Some(code) if !code.trim().is_empty() => {
+            let promo = crate::commands::promos::find_valid_code(&state.db, code).await?;
+            let amount =
+                crate::commands::promos::discount_for(&promo.discount_type, promo.value, subtotal);
+            (Some(promo.code), amount)
+        }
+        _ => (None, 0.0),
+    };
+
+    let mut tx = state.db.begin().await.map_err(|e| e.to_string())?;
+
+    let total = subtotal - discount + transaction.tax;
     let points_earned = total * POINTS_PER_DOLLAR;
 
     let result = sqlx::query(
-        "INSERT INTO transactions (customer_id, subtotal, tax, total, points_earned, reward_redeemed)
-         VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO transactions (customer_id, subtotal, discount, promo_code, tax, total, points_earned, reward_redeemed)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(transaction.customer_id)
     .bind(subtotal)
+    .bind(discount)
+    .bind(&promo_code)
     .bind(transaction.tax)
     .bind(total)
     .bind(points_earned)

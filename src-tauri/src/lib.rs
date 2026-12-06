@@ -92,7 +92,14 @@ pub fn run() {
             commands::sync::clear_sync_config,
             commands::sync::test_sync_connection,
             commands::sync::sync_pull_products,
+            commands::sync::sync_pull_discounts,
             commands::sync::get_sync_log,
+            // Promo codes
+            commands::promos::list_promo_codes,
+            commands::promos::create_promo_code,
+            commands::promos::set_promo_code_active,
+            commands::promos::delete_promo_code,
+            commands::promos::validate_promo_code,
             // Merge
             commands::merge::get_duplicate_products,
             commands::merge::merge_products,

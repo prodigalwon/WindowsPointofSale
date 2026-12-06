@@ -26,14 +26,17 @@ export default function POSScreen() {
           onError={(e) => { e.currentTarget.style.display = "none"; }}
         />
 
-        {/* Ready to scan indicator */}
+        {/* Ready to scan indicator — soft radar ping behind a steady badge */}
         <div className="flex flex-col items-center gap-4">
-          <div className="w-24 h-24 rounded-full bg-green-500/20 border-4 border-green-500 flex items-center justify-center animate-pulse">
-            <svg className="w-10 h-10 text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                d="M12 4v1m0 14v1M4.22 4.22l.7.7m12.02 12.02.7.7M1 12h1m18 0h1M4.22 19.78l.7-.7M19.08 4.92l-.7.7" />
-              <circle cx="12" cy="12" r="4" strokeWidth={2} />
-            </svg>
+          <div className="relative w-24 h-24">
+            <span className="absolute inset-0 rounded-full bg-green-500/40 animate-ping [animation-duration:2s]" />
+            <div className="relative w-24 h-24 rounded-full bg-green-500/15 border-2 border-green-500 flex items-center justify-center">
+              <svg className="w-10 h-10 text-green-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8}
+                  d="M4 7V5a1 1 0 011-1h2M4 17v2a1 1 0 001 1h2m10-16h2a1 1 0 011 1v2m0 10v2a1 1 0 01-1 1h-2
+                     M7 8v8M10 8v8M13 8v8M16 8v8" />
+              </svg>
+            </div>
           </div>
           <p className="text-4xl font-light tracking-widest text-slate-300 uppercase">
             Ready to Scan

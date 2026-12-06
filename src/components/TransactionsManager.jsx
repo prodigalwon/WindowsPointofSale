@@ -220,6 +220,10 @@ export default function TransactionsManager() {
                     <div className="text-sm space-y-1">
                       <p className="text-slate-400">
                         Subtotal: <span className="text-white">${txn.subtotal.toFixed(2)}</span>
+                        {txn.discount > 0 && (
+                          <> · Promo{txn.promo_code ? ` (${txn.promo_code})` : ""}:{" "}
+                          <span className="text-teal-300">−${txn.discount.toFixed(2)}</span></>
+                        )}
                         {txn.tax > 0 && (
                           <> · Tax: <span className="text-white">${txn.tax.toFixed(2)}</span></>
                         )}

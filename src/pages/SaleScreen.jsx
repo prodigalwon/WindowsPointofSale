@@ -39,6 +39,12 @@ export default function SaleScreen() {
   // Sales tax — percentage configured in the Admin panel
   const [taxRate, setTaxRate] = useState(0);
 
+  // Promo code
+  const [promoInput, setPromoInput] = useState("");
+  const [promo, setPromo] = useState(null); // validated { code, discount_type, value, description }
+  const [promoError, setPromoError] = useState(null);
+  const [promoChecking, setPromoChecking] = useState(false);
+
   const barcodeRef = useRef("");
   const barcodeTimer = useRef(null);
   const customerInputRef = useRef(null);
@@ -60,6 +66,8 @@ export default function SaleScreen() {
   const handleKeyDown = useCallback(
     (e) => {
       if (!customerConfirmed || showConfirmation || saleComplete) return;
+      // Don't swallow typing in form fields (e.g. the promo code input)
+      if (e.target.tagName === "INPUT") return;
 
       if (e.key === "Enter") {
         clearTimeout(barcodeTimer.current);
@@ -146,9 +154,39 @@ export default function SaleScreen() {
   }
 
   const subtotal = cart.reduce((s, i) => s + i.sale_price * i.quantity, 0);
-  // Round to cents — rate is a percentage (e.g. 4.712)
-  const tax = Math.round(subtotal * (taxRate / 100) * 100) / 100;
-  const total = subtotal + tax;
+  // Discount preview mirrors the server math (which is authoritative)
+  const discount = promo
+    ? Math.min(
+        Math.round(
+          (promo.discount_type === "percent" ? subtotal * promo.value / 100 : promo.value) * 100
+        ) / 100,
+        subtotal
+      )
+    : 0;
+  // Tax is charged on the discounted amount — rate is a percentage (e.g. 4.712)
+  const tax = Math.round((subtotal - discount) * (taxRate / 100) * 100) / 100;
+  const total = subtotal - discount + tax;
+
+  async function applyPromo() {
+    const code = promoInput.trim();
+    if (!code) return;
+    setPromoError(null);
+    setPromoChecking(true);
+    try {
+      const v = await invoke("validate_promo_code", { code, subtotal });
+      setPromo(v);
+      setPromoInput("");
+    } catch (err) {
+      setPromoError(String(err));
+    } finally {
+      setPromoChecking(false);
+    }
+  }
+
+  function clearPromo() {
+    setPromo(null);
+    setPromoError(null);
+  }
 
   function handleCheckout() {
     setShowConfirmation(true);
@@ -195,6 +233,7 @@ export default function SaleScreen() {
           items: cart,
           tax,
           reward_redeemed: rewardRedeemed,
+          promo_code: promo ? promo.code : null,
         },
       });
 
@@ -305,6 +344,12 @@ export default function SaleScreen() {
             <span>Subtotal</span>
             <span>${subtotal.toFixed(2)}</span>
           </div>
+          {discount > 0 && (
+            <div className="flex justify-between text-teal-300">
+              <span>Discount ({promo.code})</span>
+              <span>−${discount.toFixed(2)}</span>
+            </div>
+          )}
           <div className="flex justify-between text-slate-400">
             <span>Tax{taxRate > 0 ? ` (${taxRate}%)` : ""}</span>
             <span>${tax.toFixed(2)}</span>
@@ -519,11 +564,51 @@ export default function SaleScreen() {
         </div>
       )}
 
+      {/* Promo code */}
+      <div className="px-8 py-3 bg-slate-800/60 border-t border-slate-700">
+        {promo ? (
+          <div className="flex items-center gap-3 text-sm">
+            <span className="bg-teal-500/20 text-teal-300 px-3 py-1.5 rounded-full font-semibold">
+              {promo.code} — {promo.discount_type === "percent" ? `${promo.value}% off` : `$${promo.value.toFixed(2)} off`}
+            </span>
+            {promo.description && <span className="text-slate-500 text-xs">{promo.description}</span>}
+            <button onClick={clearPromo} className="text-slate-500 hover:text-red-400 transition ml-auto text-sm">
+              Remove
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-3">
+            <input
+              type="text"
+              value={promoInput}
+              onChange={(e) => { setPromoInput(e.target.value.toUpperCase()); setPromoError(null); }}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyPromo(); } }}
+              placeholder="Promo code…"
+              className="w-56 bg-slate-700 border border-slate-600 focus:border-teal-500 rounded-lg px-3 py-2 text-white text-sm outline-none font-mono uppercase"
+            />
+            <button
+              onClick={applyPromo}
+              disabled={promoChecking || !promoInput.trim() || cart.length === 0}
+              className="px-4 py-2 bg-slate-700 hover:bg-teal-700 border border-slate-600 hover:border-teal-500 rounded-lg text-sm font-semibold transition disabled:opacity-40"
+            >
+              {promoChecking ? "Checking…" : "Apply"}
+            </button>
+            {promoError && <span className="text-red-400 text-sm">{promoError}</span>}
+          </div>
+        )}
+      </div>
+
       {/* Total & checkout */}
       <div className="px-8 py-5 bg-slate-800 border-t border-slate-700">
         <div className="flex items-center justify-between mb-4">
           <div>
             <p className="text-slate-400 text-sm">{cart.reduce((s, i) => s + i.quantity, 0)} item(s)</p>
+            <div className="text-slate-400 text-sm space-y-0.5 my-1">
+              <p>Subtotal ${subtotal.toFixed(2)}
+                {discount > 0 && <span className="text-teal-300"> − ${discount.toFixed(2)} promo</span>}
+                <span> + ${tax.toFixed(2)} tax{taxRate > 0 ? ` (${taxRate}%)` : ""}</span>
+              </p>
+            </div>
             <p className="text-3xl font-bold text-white">${total.toFixed(2)}</p>
           </div>
           <div className="flex items-center gap-3">

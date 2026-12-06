@@ -236,7 +236,7 @@ function StoreSettings() {
   }
 
   return (
-    <div className="p-8">
+    <div className="p-8 space-y-5">
       <div className="bg-slate-800 rounded-2xl p-8 max-w-xl space-y-6">
         <div>
           <h3 className="text-lg font-bold text-amber-400">Store Settings</h3>
@@ -281,6 +281,139 @@ function StoreSettings() {
           {error && <p className="text-red-400 text-sm">{error}</p>}
         </form>
       </div>
+
+      <PromoCodesManager />
+    </div>
+  );
+}
+
+function PromoCodesManager() {
+  const [codes, setCodes] = useState([]);
+  const [form, setForm] = useState({ code: "", description: "", discount_type: "percent", value: "" });
+  const [msg, setMsg] = useState(null);
+  const [error, setError] = useState(null);
+
+  async function load() {
+    try { setCodes(await invoke("list_promo_codes")); } catch (_) {}
+  }
+  useEffect(() => { load(); }, []);
+
+  async function handleCreate(e) {
+    e.preventDefault();
+    setMsg(null); setError(null);
+    const value = parseFloat(form.value);
+    if (!form.code.trim()) { setError("Code is required."); return; }
+    if (isNaN(value) || value <= 0) { setError("Enter a positive discount value."); return; }
+    try {
+      await invoke("create_promo_code", {
+        code: form.code,
+        description: form.description.trim() || null,
+        discountType: form.discount_type,
+        value,
+      });
+      setMsg(`Code ${form.code.trim().toUpperCase()} created.`);
+      setForm({ code: "", description: "", discount_type: "percent", value: "" });
+      load();
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function toggleActive(c) {
+    try {
+      await invoke("set_promo_code_active", { id: c.id, active: !c.active });
+      load();
+    } catch (err) { setError(String(err)); }
+  }
+
+  async function handleDelete(c) {
+    if (!confirm(`Delete promo code ${c.code}?`)) return;
+    try {
+      await invoke("delete_promo_code", { id: c.id });
+      load();
+    } catch (err) { setError(String(err)); }
+  }
+
+  return (
+    <div className="bg-slate-800 rounded-2xl p-8 max-w-3xl space-y-5">
+      <div>
+        <h3 className="text-lg font-bold text-amber-400">Promo Codes</h3>
+        <p className="text-slate-400 text-sm mt-1">
+          Codes the cashier can apply at checkout. Codes synced from Shopify appear here too
+          (pull them from the Sync tab).
+        </p>
+      </div>
+
+      {/* Create */}
+      <form onSubmit={handleCreate} className="border border-slate-700 rounded-xl p-5 flex flex-wrap items-end gap-3">
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Code</label>
+          <input type="text" value={form.code}
+            onChange={(e) => setForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))}
+            placeholder="ALOHA10"
+            className="w-36 bg-slate-700 border border-slate-600 focus:border-amber-500 rounded-lg px-3 py-2 text-white text-sm outline-none font-mono" />
+        </div>
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Type</label>
+          <select value={form.discount_type}
+            onChange={(e) => setForm((f) => ({ ...f, discount_type: e.target.value }))}
+            className="bg-slate-700 border border-slate-600 focus:border-amber-500 rounded-lg px-3 py-2 text-white text-sm outline-none">
+            <option value="percent">% off</option>
+            <option value="fixed">$ off</option>
+          </select>
+        </div>
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Value</label>
+          <input type="text" inputMode="decimal" value={form.value}
+            onChange={(e) => setForm((f) => ({ ...f, value: e.target.value }))}
+            placeholder={form.discount_type === "percent" ? "10" : "5.00"}
+            className="w-24 bg-slate-700 border border-slate-600 focus:border-amber-500 rounded-lg px-3 py-2 text-white text-sm outline-none text-right" />
+        </div>
+        <div className="flex flex-col gap-1 flex-1 min-w-40">
+          <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Description</label>
+          <input type="text" value={form.description}
+            onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
+            placeholder="optional"
+            className="bg-slate-700 border border-slate-600 focus:border-amber-500 rounded-lg px-3 py-2 text-white text-sm outline-none" />
+        </div>
+        <button type="submit"
+          className="px-5 py-2 bg-amber-600 hover:bg-amber-500 rounded-lg text-sm font-semibold transition">
+          Add Code
+        </button>
+      </form>
+
+      {msg && <p className="text-green-400 text-sm">✓ {msg}</p>}
+      {error && <p className="text-red-400 text-sm">{error}</p>}
+
+      {/* List */}
+      {codes.length === 0 ? (
+        <p className="text-slate-500 text-sm">No promo codes yet.</p>
+      ) : (
+        <div className="space-y-2">
+          {codes.map((c) => (
+            <div key={c.id} className="flex items-center gap-4 bg-slate-700 rounded-xl px-4 py-3">
+              <span className="font-mono font-bold text-white w-32 truncate">{c.code}</span>
+              <span className="text-teal-300 text-sm w-20">
+                {c.discount_type === "percent" ? `${c.value}% off` : `$${c.value.toFixed(2)} off`}
+              </span>
+              <span className="text-slate-400 text-xs flex-1 truncate">
+                {c.description ?? ""}
+                {c.source !== "local" && (
+                  <span className="ml-2 px-2 py-0.5 bg-slate-600 rounded-full text-slate-300">{c.source}</span>
+                )}
+              </span>
+              <button onClick={() => toggleActive(c)}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold transition ${
+                  c.active ? "bg-green-500/20 text-green-300" : "bg-slate-600 text-slate-400"
+                }`}>
+                {c.active ? "Active" : "Inactive"}
+              </button>
+              <button onClick={() => handleDelete(c)}
+                className="text-slate-500 hover:text-red-400 transition text-sm">✕</button>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

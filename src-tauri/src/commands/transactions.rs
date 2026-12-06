@@ -11,6 +11,8 @@ struct TxRow {
     customer_id: Option<i64>,
     customer_name: Option<String>,
     subtotal: f64,
+    discount: f64,
+    promo_code: Option<String>,
     tax: f64,
     total: f64,
     points_earned: f64,
@@ -45,6 +47,8 @@ fn tx_row_to_detail(row: TxRow, items: Vec<TransactionItemDetail>) -> Transactio
         customer_id: row.customer_id,
         customer_name: row.customer_name,
         subtotal: row.subtotal,
+        discount: row.discount,
+        promo_code: row.promo_code,
         tax: row.tax,
         total: row.total,
         points_earned: row.points_earned,
@@ -69,7 +73,7 @@ pub async fn search_transactions(
     let rows: Vec<TxRow> = if q.is_empty() {
         sqlx::query_as(
             "SELECT t.id, t.customer_id, c.nickname AS customer_name,
-                    t.subtotal, t.tax, t.total, t.points_earned,
+                    t.subtotal, t.discount, t.promo_code, t.tax, t.total, t.points_earned,
                     t.reward_redeemed, t.voided, t.created_at
              FROM transactions t
              LEFT JOIN customers c ON t.customer_id = c.id
@@ -84,7 +88,7 @@ pub async fn search_transactions(
     } else if let Ok(id) = q.parse::<i64>() {
         sqlx::query_as(
             "SELECT t.id, t.customer_id, c.nickname AS customer_name,
-                    t.subtotal, t.tax, t.total, t.points_earned,
+                    t.subtotal, t.discount, t.promo_code, t.tax, t.total, t.points_earned,
                     t.reward_redeemed, t.voided, t.created_at
              FROM transactions t
              LEFT JOIN customers c ON t.customer_id = c.id
@@ -98,7 +102,7 @@ pub async fn search_transactions(
     } else {
         sqlx::query_as(
             "SELECT t.id, t.customer_id, c.nickname AS customer_name,
-                    t.subtotal, t.tax, t.total, t.points_earned,
+                    t.subtotal, t.discount, t.promo_code, t.tax, t.total, t.points_earned,
                     t.reward_redeemed, t.voided, t.created_at
              FROM transactions t
              LEFT JOIN customers c ON t.customer_id = c.id
@@ -224,15 +228,15 @@ pub async fn remove_transaction_item(
     };
 
     // Get transaction info (must not be voided)
-    let tx_info: Option<(Option<i64>, f64, f64)> = sqlx::query_as(
-        "SELECT customer_id, points_earned, tax FROM transactions WHERE id = ? AND voided = 0",
+    let tx_info: Option<(Option<i64>, f64, f64, f64)> = sqlx::query_as(
+        "SELECT customer_id, points_earned, tax, discount FROM transactions WHERE id = ? AND voided = 0",
     )
     .bind(transaction_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
 
-    let (customer_id, old_points, tax) = match tx_info {
+    let (customer_id, old_points, tax, discount) = match tx_info {
         Some(r) => r,
         None => return Err("Transaction not found or is already voided".to_string()),
     };
@@ -260,13 +264,16 @@ pub async fn remove_transaction_item(
     .await
     .map_err(|e| e.to_string())?;
 
-    let new_total = new_subtotal + tax;
+    // Keep the original promo discount but never let it exceed what's left
+    let new_discount = discount.min(new_subtotal);
+    let new_total = new_subtotal - new_discount + tax;
     let new_points = new_total * POINTS_PER_DOLLAR;
 
     sqlx::query(
-        "UPDATE transactions SET subtotal = ?, total = ?, points_earned = ? WHERE id = ?",
+        "UPDATE transactions SET subtotal = ?, discount = ?, total = ?, points_earned = ? WHERE id = ?",
     )
     .bind(new_subtotal)
+    .bind(new_discount)
     .bind(new_total)
     .bind(new_points)
     .bind(transaction_id)

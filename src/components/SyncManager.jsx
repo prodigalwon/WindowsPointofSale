@@ -174,6 +174,26 @@ export default function SyncManager() {
                 {busy === "pull" ? "Pulling catalog…" : `Pull Products from ${PROVIDER_LABELS[status.provider] ?? status.provider}`}
               </button>
               <button
+                onClick={async () => {
+                  clearFeedback();
+                  setBusy("discounts");
+                  try {
+                    const s = await invoke("sync_pull_discounts");
+                    setMsg(`Discount pull complete: ${s.imported} code(s) imported, ${s.skipped} unsupported type(s) skipped.`);
+                    loadLog();
+                  } catch (err) {
+                    setError(String(err));
+                    loadLog();
+                  } finally {
+                    setBusy(null);
+                  }
+                }}
+                disabled={busy !== null}
+                className="px-5 py-3 bg-teal-700 hover:bg-teal-600 rounded-xl text-sm font-bold transition disabled:opacity-50"
+              >
+                {busy === "discounts" ? "Pulling codes…" : "Pull Discount Codes"}
+              </button>
+              <button
                 disabled
                 title="Coming soon — local sales will push inventory changes back to the platform"
                 className="px-5 py-3 bg-slate-700/50 border border-slate-700 rounded-xl text-sm font-semibold text-slate-500 cursor-not-allowed"
@@ -268,7 +288,8 @@ export default function SyncManager() {
                     Copy both values from the app's settings in Shopify. The POS exchanges them for
                     short-lived access tokens automatically (renewed every 24 hours). The app needs the{" "}
                     <span className="text-slate-300">read_products</span> and{" "}
-                    <span className="text-slate-300">read_inventory</span> scopes, and must belong to
+                    <span className="text-slate-300">read_inventory</span> scopes (plus{" "}
+                    <span className="text-slate-300">read_discounts</span> to pull promo codes), and must belong to
                     the same Shopify organization as the store. Credentials are stored only in this
                     POS's local database.
                   </p>

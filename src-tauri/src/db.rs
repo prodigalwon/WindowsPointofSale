@@ -121,17 +121,47 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     .execute(pool)
     .await?;
 
-    // Transactions
+    // Transactions — discount is the dollar amount taken off the subtotal by
+    // promo_code (tax is charged on the discounted amount).
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS transactions (
             id            INTEGER PRIMARY KEY AUTOINCREMENT,
             customer_id   INTEGER REFERENCES customers(id),
             subtotal      REAL NOT NULL,
+            discount      REAL NOT NULL DEFAULT 0.0,
+            promo_code    TEXT,
             tax           REAL NOT NULL DEFAULT 0.0,
             total         REAL NOT NULL,
             points_earned REAL NOT NULL DEFAULT 0.0,
             reward_redeemed INTEGER NOT NULL DEFAULT 0,
             voided        INTEGER NOT NULL DEFAULT 0,
+            created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+        )"
+    )
+    .execute(pool)
+    .await?;
+
+    // Additive upgrade for databases created before promo support
+    for col in ["discount REAL NOT NULL DEFAULT 0.0", "promo_code TEXT"] {
+        let _ = sqlx::query(&format!("ALTER TABLE transactions ADD COLUMN {col}"))
+            .execute(pool)
+            .await;
+    }
+
+    // Promo codes — local ones created in Admin, plus codes pulled from a
+    // sync provider (source = provider name, external_id = provider's id).
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS promo_codes (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            code          TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            description   TEXT,
+            discount_type TEXT NOT NULL CHECK(discount_type IN ('percent','fixed')),
+            value         REAL NOT NULL,
+            active        INTEGER NOT NULL DEFAULT 1,
+            starts_at     TEXT,
+            ends_at       TEXT,
+            source        TEXT NOT NULL DEFAULT 'local',
+            external_id   TEXT,
             created_at    TEXT NOT NULL DEFAULT (datetime('now'))
         )"
     )

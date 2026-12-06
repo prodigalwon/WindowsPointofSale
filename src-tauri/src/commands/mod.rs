@@ -6,6 +6,7 @@ pub mod database;
 pub mod import;
 pub mod merge;
 pub mod products;
+pub mod promos;
 pub mod sales;
 pub mod sync;
 pub mod thumbnails;
