@@ -224,12 +224,29 @@ async fn load_config(db: &sqlx::SqlitePool) -> Result<(String, String, String), 
         if !resp.status().is_success() {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
-            let hint = if body.contains("shop_not_permitted") {
-                " The app and the store must belong to the same Shopify organization."
+            // Surface Shopify's own error code/description — it names the
+            // exact problem (invalid_client, shop_not_permitted, …).
+            let detail = serde_json::from_str::<Value>(&body)
+                .ok()
+                .map(|v| {
+                    let err = v["error"].as_str().unwrap_or("").to_string();
+                    let desc = v["error_description"].as_str().unwrap_or("").to_string();
+                    match (err.is_empty(), desc.is_empty()) {
+                        (false, false) => format!("{err}: {desc}"),
+                        (false, true) => err,
+                        _ => String::new(),
+                    }
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| body.chars().take(200).collect());
+            let hint = if detail.contains("shop_not_permitted") {
+                " — the app must belong to the store's own Shopify organization and be installed on the store."
+            } else if detail.contains("invalid_client") {
+                " — the Client ID or Client Secret is wrong, or the secret was rotated."
             } else {
-                " Check the Client ID, Client Secret, and store domain."
+                ""
             };
-            return Err(format!("Authentication failed ({status}).{hint}"));
+            return Err(format!("Authentication failed ({status}): {detail}{hint}"));
         }
 
         let body: Value = resp.json().await.map_err(|e| e.to_string())?;
