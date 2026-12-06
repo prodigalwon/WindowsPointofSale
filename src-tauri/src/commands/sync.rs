@@ -279,6 +279,14 @@ async fn load_config(db: &sqlx::SqlitePool) -> Result<(String, String, String), 
 
 #[tauri::command]
 pub async fn test_sync_connection(state: State<'_, AppState>) -> Result<String, String> {
+    // Always re-authenticate from scratch: a cached token minted before a
+    // scope change would otherwise keep the old permissions for up to 24h.
+    let _ = sqlx::query(
+        "UPDATE sync_config SET cached_token = NULL, token_expires_at = NULL WHERE id = 1",
+    )
+    .execute(&state.db)
+    .await;
+
     let (provider, domain, token) = load_config(&state.db).await?;
     match provider.as_str() {
         "shopify" => {
