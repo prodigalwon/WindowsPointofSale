@@ -2,6 +2,8 @@
 
 A desktop point-of-sale and inventory management system built for **Oahu Golf Apparel** (forked from a pet-supply POS), powered by Tauri (Rust + React) with a local SQLite database. Designed for barcode-driven checkout workflows, customer loyalty tracking, and deep inventory analytics — no internet connection required.
 
+Products are modeled for apparel retail: each size/color variant is its own record with its own UPC/SKU, carrying category, gender, size, color, material, and manufacturer style number.
+
 ---
 
 ## Tech Stack
@@ -23,50 +25,44 @@ A desktop point-of-sale and inventory management system built for **Oahu Golf Ap
 
 - USB barcode scanner integration with real-time input capture
 - Add items by scanning UPC or manual product selection
-- Tax calculation and live cart totals
+- **Configurable sales tax** — percentage set in Admin → Settings, applied to the cart subtotal
 - Customer lookup with autocomplete (search by nickname, name, or phone)
-- **Loyalty points:** earn 1 point per dollar spent; redeem at 100 points for a free treat
+- **Loyalty points:** earn 1 point per dollar spent; redeem a reward at 100 points
 - Handles **duplicate UPCs** (prompt to choose the right product) and **products without a UPC** (manual selection modal)
 - Transaction completion screen with points summary
 
 ### Price Lookup
 
-- Scan or search products by UPC, name, brand, or keyword
-- Full product detail cards: brand, flavor, weight, format, category, SKU
-- **Price-per-unit calculation** — automatically derives cost per oz, fl oz, or per unit based on weight and base unit
-- Side-by-side product comparison
-- Ingredient data displayed inline
-
-### Ingredient Search
-
-- Search products by ingredient — include and exclude lists, comma-separated
-- Results highlight which ingredients matched
-- Useful for customers with dietary restrictions or specific feeding preferences
+- Scan or search products by UPC, name, brand, size, color, or keyword
+- Full product detail cards: brand, category, gender, size, color, material, style number, SKU
+- Side-by-side product comparison with differing fields highlighted
 
 ### Product Management
 
-- Full CRUD for products with fields: name, brand, flavor, weight, format, category, SKU, UPC, price, keywords, description, thumbnail URL
-- Format options: canned, kibble, freeze-dried, frozen, broth, treat, leashes/collars, bottle, toy, dehydrated, topper
+- Full CRUD for products with fields: name, brand, category, product type, gender/sex, size, color, material, style number, channel, catalogs, inventory, SKU, UPC, price, keywords, description, thumbnail
+- Columns mirror the store's Shopify export: Product, Status, Inventory, Category, Channel, Catalogs, Sex, Product Type, Vendor
+- **Inventory tracking** — sales decrement stock; voids and item removals restore it
+- **Alphanumeric SKU/UPC** — letters, numbers, and dashes accepted
+- Category options: polos, t-shirts, outerwear, bottoms, dresses/skirts, headwear, footwear, gloves, belts, accessories
 - Barcode scanner integration in admin for quick product lookup
 - Active/inactive flag (soft delete)
-- Duplicate product detection and **atomic merge** — reassigns all transaction history, costs, and ingredients to the surviving product
+- Duplicate product detection and **atomic merge** — reassigns all transaction history and costs to the surviving product
 
 ### Customer Management
 
-- Full CRUD: nickname (unique), full name, phone, email, Astro ID
+- Full CRUD: nickname (unique), full name, phone, email
 - View and edit loyalty point balances
 - Full loyalty event history (earn / redeem / manual adjust)
 - Admin manual point adjustment with notes
-- Astro Loyalty API integration stub (ready for credentials)
 
 ### Excel / CSV Import
 
 - Supports `.xlsx`, `.xls`, `.ods`, and `.csv`
 - **Raw preview** of headers and rows before mapping
-- **Auto-detection** of column mappings based on header names
-- **Format normalization:** e.g., `"freeze dry"` → `freeze_dried`
+- **Auto-detection** of column mappings based on header names (size, color, gender, material, style, cost, …)
+- **Gender normalization:** e.g., `"Ladies"` → `womens`
 - **Price parsing:** strips `$`, commas, and other formatting
-- **Base unit detection** from weight field patterns
+- Wholesale cost column imported into `product_costs`
 - Preview parsed rows before committing
 - Separate **price update mode** — updates prices on existing products without touching other fields
 
@@ -91,6 +87,18 @@ A desktop point-of-sale and inventory management system built for **Oahu Golf Ap
 - Top customers leaderboard ranked by total spend
 - Per-customer summary: visit count, total spend, average spend per visit
 - Customer spending/visit timeline with daily data points
+
+**Promo Discount Optimizer**
+- Models a multi-buy discount (e.g. "buy 2+ polos, X% off") from real sales in a selected period
+- Plots projected profit and revenue across the 0–60% discount range and marks the profit peak
+- Adjustable assumptions: customer responsiveness (price elasticity), promo participation, assumed margin for products missing cost data
+
+### Store Sync (vendor-agnostic)
+
+- Admin → Sync tab links an e-commerce platform; **Shopify is the first connector**
+- Pull the Shopify catalog into the POS: title, vendor, product type, status, tags, price, barcode, SKU, inventory, and Size/Color/Material variant options
+- Matching by provider ID → SKU → barcode, so repeat pulls update rather than duplicate
+- Provider-agnostic schema (`sync_config`, `product_external_ids`, `sync_log`) — the POS is the source of truth and can be re-pointed at another vendor later without touching catalog or sales data
 
 ### Transaction Management
 
@@ -128,15 +136,17 @@ A desktop point-of-sale and inventory management system built for **Oahu Golf Ap
 
 | Table | Purpose |
 |---|---|
-| `products` | Product catalog with soft-delete (`active` flag) |
-| `product_costs` | Cost-per-unit per product |
+| `products` | Apparel catalog (category, gender, size, color, material, style) with soft-delete (`active` flag) |
+| `product_costs` | Wholesale cost per product |
 | `customers` | Customer profiles with loyalty balance |
 | `loyalty_events` | Append-only loyalty history (earn / redeem / adjust) |
 | `transactions` | Sale records with void flag |
 | `transaction_items` | Line items per transaction |
-| `product_ingredients` | Ingredient strings per product |
 | `product_activity_log` | Append-only event log for all product interactions |
-| `admin_config` | Single-row config (password hash, preferred backup drive) |
+| `admin_config` | Single-row config (password hash, preferred backup drive, sales tax rate) |
+| `sync_config` | Single-row e-commerce connection (provider, store domain, access token) |
+| `product_external_ids` | Maps local products to a provider's IDs (one row per product × provider) |
+| `sync_log` | Append-only history of sync runs |
 
 ### Data Management Highlights
 
@@ -151,7 +161,7 @@ A desktop point-of-sale and inventory management system built for **Oahu Golf Ap
 ### Storage Location
 
 ```
-Windows: C:\Users\<user>\AppData\Roaming\Jackie POS\jackie_pos.db
+Windows: C:\Users\<user>\AppData\Roaming\com.oahugolfapparel.pos\golf_pos.db
 ```
 
 No cloud sync. All data is local. Backups are file-based (USB or exported `.db` file).
@@ -162,10 +172,9 @@ No cloud sync. All data is local. Backups are file-based (USB or exported `.db` 
 
 | Screen | Route | Description |
 |---|---|---|
-| Home | `/` | Logo, status indicator, navigation to the three main modes |
+| Home | `/` | Logo, status indicator, navigation to the two main modes |
 | Sale | `/sale` | Full checkout flow with barcode scanner and loyalty |
-| Price Lookup | `/price-lookup` | Product info and price-per-unit comparison |
-| Ingredient Search | `/ingredient-search` | Find products by ingredient include/exclude |
+| Price Lookup | `/price-lookup` | Product info and side-by-side comparison |
 | Admin | `/admin` | Password-gated management panel with all tabs |
 
 ### Admin Panel Tabs
@@ -174,11 +183,13 @@ No cloud sync. All data is local. Backups are file-based (USB or exported `.db` 
 2. **Customers** — CRUD, loyalty balance, loyalty history
 3. **Transactions** — Search, void, remove items
 4. **Import** — Excel/CSV wizard with preview and column mapping
-5. **Duplicates** — Find and merge duplicate UPC products
-6. **Housekeeping** — Inventory activity report with time-window filters
-7. **Analytics** — Sales trends and top customer leaderboard
-8. **Database** — Export, import, wipe
-9. **Change Password** — Update admin password
+5. **Sync** — Link Shopify (or a future platform), pull the catalog, view sync history
+6. **Duplicates** — Find and merge duplicate UPC products
+7. **Housekeeping** — Inventory activity report with time-window filters
+8. **Analytics** — Sales trends, top customers, promo discount optimizer
+9. **Settings** — Sales tax rate
+10. **Database** — Export, import, wipe
+11. **Change Password** — Update admin password
 
 ---
 
@@ -198,4 +209,4 @@ npm run tauri build
 **Requirements:** Node.js, Rust toolchain, Tauri CLI v2
 
 Window size: 1280×800 (minimum 900×600)
-App identifier: `com.chowhound.jackie-pos`
+App identifier: `com.oahugolfapparel.pos`

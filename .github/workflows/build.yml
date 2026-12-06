@@ -46,7 +46,7 @@ jobs:
 
       - uses: actions/upload-artifact@v6
         with:
-          name: jackie-pos-${{ matrix.platform }}
+          name: oahu-golf-pos-${{ matrix.platform }}
           path: |
             ${{ matrix.bundle_dir }}/dmg/*.dmg
             ${{ matrix.bundle_dir }}/msi/*.msi
