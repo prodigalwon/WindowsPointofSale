@@ -9,7 +9,7 @@ pub async fn export_database(app: AppHandle) -> Result<String, String> {
         .path()
         .app_data_dir()
         .map_err(|e| e.to_string())?
-        .join("jackie_pos.db");
+        .join("golf_pos.db");
 
     if !db_path.exists() {
         return Err("Database file not found.".to_string());
@@ -17,7 +17,7 @@ pub async fn export_database(app: AppHandle) -> Result<String, String> {
 
     let save_path = rfd::FileDialog::new()
         .set_title("Export Database")
-        .set_file_name("jackie_pos_backup.db")
+        .set_file_name("golf_pos_backup.db")
         .add_filter("SQLite Database", &["db"])
         .save_file();
 
@@ -74,13 +74,13 @@ pub async fn import_database_backup(
     // ── Products: insert new, update if backup is newer ───────────────────
     let products_added = sqlx::query(
         "INSERT OR IGNORE INTO products
-            (sku, upc, name, description, brand, flavor, weight, format, category, sale_price, last_modified)
-         SELECT sku, upc, name, description, brand, flavor, weight, format, category, sale_price, last_modified
+            (sku, upc, name, description, brand, category, product_type, gender, size, color, material, style, channel, catalogs, inventory, sale_price, last_modified)
+         SELECT sku, upc, name, description, brand, category, product_type, gender, size, color, material, style, channel, catalogs, inventory, sale_price, last_modified
          FROM backup.products
          WHERE upc IS NOT NULL
            AND upc NOT IN (SELECT upc FROM products WHERE upc IS NOT NULL)
          UNION ALL
-         SELECT sku, upc, name, description, brand, flavor, weight, format, category, sale_price, last_modified
+         SELECT sku, upc, name, description, brand, category, product_type, gender, size, color, material, style, channel, catalogs, inventory, sale_price, last_modified
          FROM backup.products
          WHERE upc IS NULL
            AND name NOT IN (SELECT name FROM products)"
@@ -96,10 +96,16 @@ pub async fn import_database_backup(
              name          = b.name,
              description   = b.description,
              brand         = b.brand,
-             flavor        = b.flavor,
-             weight        = b.weight,
-             format        = b.format,
              category      = b.category,
+             product_type  = b.product_type,
+             gender        = b.gender,
+             size          = b.size,
+             color         = b.color,
+             material      = b.material,
+             style         = b.style,
+             channel       = b.channel,
+             catalogs      = b.catalogs,
+             inventory     = b.inventory,
              sale_price    = b.sale_price,
              last_modified = b.last_modified
          FROM backup.products AS b
@@ -132,8 +138,8 @@ pub async fn import_database_backup(
     // ── Customers: insert new by nickname, update if backup is newer ──────
     let customers_added = sqlx::query(
         "INSERT OR IGNORE INTO customers
-            (nickname, full_name, phone, email, astro_id, local_points, created_at, last_modified)
-         SELECT nickname, full_name, phone, email, astro_id, local_points, created_at, last_modified
+            (nickname, full_name, phone, email, local_points, created_at, last_modified)
+         SELECT nickname, full_name, phone, email, local_points, created_at, last_modified
          FROM backup.customers
          WHERE nickname NOT IN (SELECT nickname FROM customers)"
     )
@@ -147,7 +153,6 @@ pub async fn import_database_backup(
          SET full_name     = b.full_name,
              phone         = b.phone,
              email         = b.email,
-             astro_id      = b.astro_id,
              local_points  = MAX(customers.local_points, b.local_points),
              last_modified = b.last_modified
          FROM backup.customers AS b
@@ -183,7 +188,6 @@ pub async fn wipe_database(state: State<'_, AppState>) -> Result<(), String> {
         "transactions",
         "loyalty_events",
         "product_costs",
-        "product_ingredients",
         "product_activity_log",
         "customers",
         "products",

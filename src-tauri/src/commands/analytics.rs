@@ -1,6 +1,68 @@
-use crate::models::{ActivityDataPoint, CustomerDataPoint, CustomerSummary, HousekeepingRow, ProductPurchaseRecord};
+use crate::models::{ActivityDataPoint, CustomerDataPoint, CustomerSummary, HousekeepingRow, ProductPurchaseRecord, PromoBaseline};
 use crate::AppState;
 use tauri::State;
+
+/// Distinct product categories present in the catalog (for analytics filters).
+#[tauri::command]
+pub async fn get_product_categories(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT category FROM products
+         WHERE category IS NOT NULL AND category != ''
+         ORDER BY category",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Aggregated baseline sales for one category over a period — the inputs the
+/// promo-discount optimizer needs. Voided transactions are excluded.
+///
+/// `multi_units` counts units sold in transactions containing 2+ units of the
+/// category (the purchases a multi-buy promo would have applied to).
+/// Cost sums come from product_costs where present; the frontend fills the gap
+/// for units without cost data using an assumed margin.
+#[tauri::command]
+pub async fn get_promo_baseline(
+    state: State<'_, AppState>,
+    category: String,
+    since: Option<String>,
+) -> Result<PromoBaseline, String> {
+    sqlx::query_as::<_, PromoBaseline>(
+        "WITH cat_items AS (
+             SELECT ti.transaction_id, ti.quantity, ti.sale_price, pc.cost_per_unit
+             FROM transaction_items ti
+             JOIN transactions t ON ti.transaction_id = t.id
+             JOIN products p     ON ti.product_id = p.id
+             LEFT JOIN product_costs pc ON pc.product_id = p.id
+             WHERE t.voided = 0
+               AND p.category = ?
+               AND (? IS NULL OR t.created_at >= ?)
+         ),
+         per_txn AS (
+             SELECT transaction_id, SUM(quantity) AS txn_units
+             FROM cat_items GROUP BY transaction_id
+         )
+         SELECT
+             COALESCE(SUM(ci.quantity), 0)                                   AS units_sold,
+             COALESCE(SUM(ci.quantity * ci.sale_price), 0.0)                 AS revenue,
+             COALESCE(SUM(CASE WHEN ci.cost_per_unit IS NOT NULL
+                               THEN ci.quantity END), 0)                     AS units_with_cost,
+             COALESCE(SUM(CASE WHEN ci.cost_per_unit IS NOT NULL
+                               THEN ci.quantity * ci.cost_per_unit END), 0.0) AS cost_total,
+             COALESCE(SUM(CASE WHEN pt.txn_units >= 2
+                               THEN ci.quantity END), 0)                     AS multi_units,
+             COUNT(DISTINCT ci.transaction_id)                               AS transaction_count
+         FROM cat_items ci
+         JOIN per_txn pt ON ci.transaction_id = pt.transaction_id",
+    )
+    .bind(&category)
+    .bind(&since)
+    .bind(&since)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| e.to_string())
+}
 
 /// Returns every product alongside its all-time last-sold timestamp and
 /// windowed sale / scan counts.
@@ -39,8 +101,8 @@ pub async fn get_housekeeping_report(
              GROUP BY product_id
          )
          SELECT
-             p.id, p.sku, p.upc, p.name, p.brand, p.flavor, p.weight,
-             p.format, p.category, p.active, p.sale_price,
+             p.id, p.sku, p.upc, p.name, p.brand, p.category, p.gender,
+             p.size, p.color, p.active, p.sale_price,
              s.last_sold_at,
              sc.last_scanned_at,
              COALESCE(s.total_sales, 0)  AS total_sales,

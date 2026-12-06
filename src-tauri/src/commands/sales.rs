@@ -4,7 +4,7 @@ use tauri::State;
 
 // Points earned = 1 point per dollar spent (configurable later)
 const POINTS_PER_DOLLAR: f64 = 1.0;
-// Reward threshold — earn a free treat at 100 points
+// Reward threshold — earn a reward at 100 points
 pub const REWARD_THRESHOLD: f64 = 100.0;
 
 #[tauri::command]
@@ -51,6 +51,15 @@ pub async fn submit_transaction(
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
+
+        // Decrement stock on hand. Allowed to go negative — a negative count
+        // signals an inventory discrepancy rather than silently hiding it.
+        sqlx::query("UPDATE products SET inventory = inventory - ? WHERE id = ?")
+            .bind(item.quantity)
+            .bind(item.product_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
     }
 
     // Award loyalty points to customer if present

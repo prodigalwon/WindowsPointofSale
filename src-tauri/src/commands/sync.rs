@@ -1,0 +1,521 @@
+//! Vendor-agnostic sync layer.
+//!
+//! The POS database is the source of truth and knows nothing about any
+//! particular e-commerce platform. Each provider (Shopify today) implements
+//! two things against the generic plumbing in this module:
+//!   • a connection test
+//!   • a product pull that upserts into `products` and records the provider's
+//!     IDs in `product_external_ids`
+//!
+//! To support a new platform later, add a `pull_<provider>` function and a
+//! match arm in `sync_pull_products` — the schema, log, and UI stay the same.
+
+use crate::AppState;
+use serde::Serialize;
+use serde_json::Value;
+use tauri::State;
+
+const PROVIDERS: &[&str] = &["shopify"];
+const SHOPIFY_API_VERSION: &str = "2024-10";
+
+// ── Config ────────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Serialize)]
+pub struct SyncStatus {
+    pub provider: String,
+    pub store_domain: Option<String>,
+    pub configured: bool,
+    pub available_providers: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn get_sync_status(state: State<'_, AppState>) -> Result<SyncStatus, String> {
+    let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT provider, store_domain, access_token FROM sync_config WHERE id = 1",
+    )
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let (provider, store_domain, token) = match row {
+        Some(r) => r,
+        None => ("shopify".to_string(), None, None),
+    };
+
+    Ok(SyncStatus {
+        provider,
+        store_domain,
+        configured: token.map_or(false, |t| !t.trim().is_empty()),
+        available_providers: PROVIDERS.iter().map(|s| s.to_string()).collect(),
+    })
+}
+
+/// Normalize a store domain: strip scheme/trailing slash; a bare handle
+/// becomes `<handle>.myshopify.com` for the shopify provider.
+fn normalize_domain(raw: &str, provider: &str) -> String {
+    let d = raw
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_lowercase();
+    if provider == "shopify" && !d.contains('.') && !d.is_empty() {
+        format!("{d}.myshopify.com")
+    } else {
+        d
+    }
+}
+
+#[tauri::command]
+pub async fn save_sync_config(
+    provider: String,
+    store_domain: String,
+    access_token: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if !PROVIDERS.contains(&provider.as_str()) {
+        return Err(format!("Unknown provider: {provider}"));
+    }
+    let domain = normalize_domain(&store_domain, &provider);
+    if domain.is_empty() {
+        return Err("Store domain is required".to_string());
+    }
+    if access_token.trim().is_empty() {
+        return Err("Access token is required".to_string());
+    }
+
+    sqlx::query(
+        "INSERT INTO sync_config (id, provider, store_domain, access_token, last_modified)
+         VALUES (1, ?, ?, ?, datetime('now'))
+         ON CONFLICT(id) DO UPDATE SET
+            provider = excluded.provider,
+            store_domain = excluded.store_domain,
+            access_token = excluded.access_token,
+            last_modified = datetime('now')",
+    )
+    .bind(&provider)
+    .bind(&domain)
+    .bind(access_token.trim())
+    .execute(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Disconnect the provider. Keeps product_external_ids history so a
+/// reconnect doesn't duplicate products; pass wipe_mappings to drop those too.
+#[tauri::command]
+pub async fn clear_sync_config(
+    wipe_mappings: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let provider: Option<String> =
+        sqlx::query_scalar("SELECT provider FROM sync_config WHERE id = 1")
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| e.to_string())?;
+
+    sqlx::query("DELETE FROM sync_config WHERE id = 1")
+        .execute(&state.db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if wipe_mappings {
+        if let Some(p) = provider {
+            sqlx::query("DELETE FROM product_external_ids WHERE provider = ?")
+                .bind(&p)
+                .execute(&state.db)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+async fn load_config(db: &sqlx::SqlitePool) -> Result<(String, String, String), String> {
+    let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT provider, store_domain, access_token FROM sync_config WHERE id = 1",
+    )
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    match row {
+        Some((provider, Some(domain), Some(token)))
+            if !domain.is_empty() && !token.trim().is_empty() =>
+        {
+            Ok((provider, domain, token))
+        }
+        _ => Err("Sync is not configured. Enter the store credentials first.".to_string()),
+    }
+}
+
+// ── Connection test ───────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn test_sync_connection(state: State<'_, AppState>) -> Result<String, String> {
+    let (provider, domain, token) = load_config(&state.db).await?;
+    match provider.as_str() {
+        "shopify" => {
+            let url = format!("https://{domain}/admin/api/{SHOPIFY_API_VERSION}/shop.json");
+            let resp = reqwest::Client::new()
+                .get(&url)
+                .header("X-Shopify-Access-Token", &token)
+                .send()
+                .await
+                .map_err(|e| format!("Could not reach Shopify: {e}"))?;
+
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "Shopify rejected the request ({}). Check the store domain and access token.",
+                    resp.status()
+                ));
+            }
+            let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+            let shop_name = body["shop"]["name"].as_str().unwrap_or("(unnamed shop)");
+            Ok(format!("Connected to \"{shop_name}\" at {domain}"))
+        }
+        other => Err(format!("Provider {other} is not implemented yet")),
+    }
+}
+
+// ── Product pull ──────────────────────────────────────────────────────────────
+
+#[derive(Debug, Serialize, Default)]
+pub struct PullSummary {
+    pub created: i64,
+    pub updated: i64,
+    pub pages: i64,
+}
+
+async fn write_log(
+    db: &sqlx::SqlitePool,
+    provider: &str,
+    direction: &str,
+    entity: &str,
+    status: &str,
+    message: &str,
+    items: i64,
+    started_at: &str,
+) {
+    let _ = sqlx::query(
+        "INSERT INTO sync_log (provider, direction, entity, status, message, items_affected, started_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(provider)
+    .bind(direction)
+    .bind(entity)
+    .bind(status)
+    .bind(message)
+    .bind(items)
+    .bind(started_at)
+    .execute(db)
+    .await;
+}
+
+fn now_iso() -> String {
+    chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+#[tauri::command]
+pub async fn sync_pull_products(state: State<'_, AppState>) -> Result<PullSummary, String> {
+    let (provider, domain, token) = load_config(&state.db).await?;
+    let started_at = now_iso();
+
+    let result = match provider.as_str() {
+        "shopify" => pull_shopify_products(&state.db, &domain, &token).await,
+        other => Err(format!("Provider {other} is not implemented yet")),
+    };
+
+    match &result {
+        Ok(summary) => {
+            write_log(
+                &state.db, &provider, "pull", "products", "ok",
+                &format!("{} created, {} updated", summary.created, summary.updated),
+                summary.created + summary.updated, &started_at,
+            ).await;
+        }
+        Err(e) => {
+            write_log(&state.db, &provider, "pull", "products", "error", e, 0, &started_at).await;
+        }
+    }
+    result
+}
+
+/// Map one Shopify variant onto the local product columns and upsert it.
+/// Match precedence: existing external-ID mapping → SKU → unique UPC → insert.
+async fn upsert_shopify_variant(
+    db: &sqlx::SqlitePool,
+    product: &Value,
+    variant: &Value,
+    option_names: &[(usize, String)], // (option index 1..=3, lowercased name)
+) -> Result<bool /* created */, String> {
+    let external_id = match variant["id"].as_i64() {
+        Some(id) => id.to_string(),
+        None => return Err("variant without id".to_string()),
+    };
+
+    let title = product["title"].as_str().unwrap_or("").trim().to_string();
+    let vtitle = variant["title"].as_str().unwrap_or("").trim().to_string();
+    let name = if vtitle.is_empty() || vtitle == "Default Title" {
+        title.clone()
+    } else {
+        format!("{title} — {vtitle}")
+    };
+    if name.is_empty() {
+        return Err("variant without title".to_string());
+    }
+
+    let nonempty = |v: &Value| -> Option<String> {
+        v.as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    };
+
+    let brand        = nonempty(&product["vendor"]);
+    let product_type = nonempty(&product["product_type"]);
+    let keywords     = nonempty(&product["tags"]);
+    let status       = product["status"].as_str().unwrap_or("active");
+    let active: i64  = if status == "active" { 1 } else { 0 };
+
+    let sku = nonempty(&variant["sku"]);
+    let upc = nonempty(&variant["barcode"]);
+    let sale_price: f64 = variant["price"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| variant["price"].as_f64())
+        .unwrap_or(0.0);
+    let inventory: i64 = variant["inventory_quantity"].as_i64().unwrap_or(0);
+
+    // Variant options → size / color / material by the product's option names
+    let mut size: Option<String> = None;
+    let mut color: Option<String> = None;
+    let mut material: Option<String> = None;
+    for (idx, opt_name) in option_names {
+        let val = nonempty(&variant[format!("option{idx}")]);
+        if val.is_none() { continue; }
+        match opt_name.as_str() {
+            "size" => size = val,
+            "color" | "colour" => color = val,
+            "material" | "fabric" => material = val,
+            _ => {}
+        }
+    }
+
+    // 1. Already mapped?
+    let mapped: Option<i64> = sqlx::query_scalar(
+        "SELECT product_id FROM product_external_ids WHERE provider = 'shopify' AND external_id = ?",
+    )
+    .bind(&external_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    // 2. Otherwise try SKU, then a UPC that matches exactly one product
+    let existing_id: Option<i64> = match mapped {
+        Some(id) => Some(id),
+        None => {
+            let by_sku: Option<i64> = match &sku {
+                Some(s) => sqlx::query_scalar("SELECT id FROM products WHERE sku = ?")
+                    .bind(s)
+                    .fetch_optional(db)
+                    .await
+                    .map_err(|e| e.to_string())?,
+                None => None,
+            };
+            match (by_sku, &upc) {
+                (Some(id), _) => Some(id),
+                (None, Some(u)) => {
+                    let ids: Vec<i64> =
+                        sqlx::query_scalar("SELECT id FROM products WHERE upc = ? LIMIT 2")
+                            .bind(u)
+                            .fetch_all(db)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                    if ids.len() == 1 { Some(ids[0]) } else { None }
+                }
+                _ => None,
+            }
+        }
+    };
+
+    let (product_id, created) = match existing_id {
+        Some(id) => {
+            sqlx::query(
+                "UPDATE products SET
+                    name=?, brand=?, product_type=?, gender=COALESCE(gender, NULL),
+                    size=COALESCE(?, size), color=COALESCE(?, color),
+                    material=COALESCE(?, material),
+                    sku=COALESCE(?, sku), upc=COALESCE(?, upc),
+                    inventory=?, keywords=COALESCE(?, keywords),
+                    active=?, sale_price=?
+                 WHERE id=?",
+            )
+            .bind(&name)
+            .bind(&brand)
+            .bind(&product_type)
+            .bind(&size)
+            .bind(&color)
+            .bind(&material)
+            .bind(&sku)
+            .bind(&upc)
+            .bind(inventory)
+            .bind(&keywords)
+            .bind(active)
+            .bind(sale_price)
+            .bind(id)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+            (id, false)
+        }
+        None => {
+            let id: i64 = sqlx::query_scalar(
+                "INSERT INTO products
+                    (sku, upc, name, brand, product_type, size, color, material,
+                     inventory, keywords, active, sale_price)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 RETURNING id",
+            )
+            .bind(&sku)
+            .bind(&upc)
+            .bind(&name)
+            .bind(&brand)
+            .bind(&product_type)
+            .bind(&size)
+            .bind(&color)
+            .bind(&material)
+            .bind(inventory)
+            .bind(&keywords)
+            .bind(active)
+            .bind(sale_price)
+            .fetch_one(db)
+            .await
+            .map_err(|e| e.to_string())?;
+            (id, true)
+        }
+    };
+
+    sqlx::query(
+        "INSERT INTO product_external_ids (product_id, provider, external_id, last_synced_at)
+         VALUES (?, 'shopify', ?, datetime('now'))
+         ON CONFLICT(provider, external_id) DO UPDATE SET
+            product_id = excluded.product_id,
+            last_synced_at = datetime('now')
+         ON CONFLICT(product_id, provider) DO UPDATE SET
+            external_id = excluded.external_id,
+            last_synced_at = datetime('now')",
+    )
+    .bind(product_id)
+    .bind(&external_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(created)
+}
+
+async fn pull_shopify_products(
+    db: &sqlx::SqlitePool,
+    domain: &str,
+    token: &str,
+) -> Result<PullSummary, String> {
+    let client = reqwest::Client::new();
+    let mut summary = PullSummary::default();
+    let mut url = format!(
+        "https://{domain}/admin/api/{SHOPIFY_API_VERSION}/products.json?limit=250"
+    );
+
+    // Hard page cap as a safety net (250 × 80 = 20k products)
+    for _ in 0..80 {
+        let resp = client
+            .get(&url)
+            .header("X-Shopify-Access-Token", token)
+            .send()
+            .await
+            .map_err(|e| format!("Could not reach Shopify: {e}"))?;
+
+        if !resp.status().is_success() {
+            return Err(format!(
+                "Shopify rejected the request ({}). Check the store domain and access token.",
+                resp.status()
+            ));
+        }
+
+        // Pagination: RFC 5988 Link header with rel="next"
+        let next_url = resp
+            .headers()
+            .get("link")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|link| {
+                link.split(',').find_map(|part| {
+                    if !part.contains("rel=\"next\"") { return None; }
+                    let start = part.find('<')? + 1;
+                    let end = part.find('>')?;
+                    Some(part[start..end].to_string())
+                })
+            });
+
+        let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let products = body["products"].as_array().cloned().unwrap_or_default();
+        summary.pages += 1;
+
+        for product in &products {
+            // Which option slot (1..=3) carries which attribute name
+            let option_names: Vec<(usize, String)> = product["options"]
+                .as_array()
+                .map(|opts| {
+                    opts.iter()
+                        .filter_map(|o| {
+                            let pos = o["position"].as_i64()? as usize;
+                            let name = o["name"].as_str()?.trim().to_lowercase();
+                            Some((pos, name))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            for variant in product["variants"].as_array().cloned().unwrap_or_default() {
+                match upsert_shopify_variant(db, product, &variant, &option_names).await {
+                    Ok(true) => summary.created += 1,
+                    Ok(false) => summary.updated += 1,
+                    Err(_) => {} // skip malformed variants, keep the pull going
+                }
+            }
+        }
+
+        match next_url {
+            Some(u) => url = u,
+            None => break,
+        }
+    }
+
+    Ok(summary)
+}
+
+// ── Sync history ──────────────────────────────────────────────────────────────
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct SyncLogRow {
+    pub id: i64,
+    pub provider: String,
+    pub direction: String,
+    pub entity: String,
+    pub status: String,
+    pub message: Option<String>,
+    pub items_affected: i64,
+    pub started_at: String,
+    pub finished_at: String,
+}
+
+#[tauri::command]
+pub async fn get_sync_log(
+    limit: i64,
+    state: State<'_, AppState>,
+) -> Result<Vec<SyncLogRow>, String> {
+    sqlx::query_as::<_, SyncLogRow>(
+        "SELECT * FROM sync_log ORDER BY id DESC LIMIT ?",
+    )
+    .bind(limit.clamp(1, 200))
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| e.to_string())
+}

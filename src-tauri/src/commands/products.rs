@@ -2,28 +2,6 @@ use crate::models::{NewProduct, Product, ProductCost};
 use crate::AppState;
 use tauri::State;
 
-/// Derive cost-per-oz (or cost-per-fl-oz / cost-per-each) automatically:
-/// - "each"   → sale_price (the price IS per unit)
-/// - "oz"     → sale_price ÷ weight_oz
-/// - "pounds" → sale_price ÷ (weight_lbs × 16)   (converts to oz)
-/// - "fl_oz"  → sale_price ÷ weight_fl_oz
-/// - anything else → None
-pub fn calculate_cost_per_unit(sale_price: f64, weight: Option<&str>, base_unit: Option<&str>) -> Option<f64> {
-    match base_unit {
-        Some("each") => Some(sale_price),
-        Some("oz") | Some("fl_oz") => {
-            let w: f64 = weight?.split_whitespace().next()?.parse().ok()?;
-            if w > 0.0 { Some(sale_price / w) } else { None }
-        }
-        Some("pounds") => {
-            let w: f64 = weight?.split_whitespace().next()?.parse().ok()?;
-            let oz = w * 16.0;
-            if oz > 0.0 { Some(sale_price / oz) } else { None }
-        }
-        _ => None,
-    }
-}
-
 #[tauri::command]
 pub async fn get_product_by_upc(
     upc: String,
@@ -85,12 +63,16 @@ pub async fn search_products(
         "SELECT * FROM products
          WHERE active = 1
            AND (name LIKE ? OR upc LIKE ? OR sku LIKE ? OR brand LIKE ?
-            OR flavor LIKE ? OR weight LIKE ? OR format LIKE ?
-            OR category LIKE ? OR description LIKE ? OR keywords LIKE ?
+            OR category LIKE ? OR product_type LIKE ? OR gender LIKE ? OR size LIKE ?
+            OR color LIKE ? OR material LIKE ? OR style LIKE ? OR description LIKE ?
+            OR keywords LIKE ?
             OR upc = ? OR upc = ?)
          ORDER BY name
          LIMIT 50",
     )
+    .bind(&pattern)
+    .bind(&pattern)
+    .bind(&pattern)
     .bind(&pattern)
     .bind(&pattern)
     .bind(&pattern)
@@ -113,49 +95,34 @@ pub async fn create_product(
     product: NewProduct,
     state: State<'_, AppState>,
 ) -> Result<i64, String> {
-    let mut tx = state.db.begin().await.map_err(|e| e.to_string())?;
-
     let result = sqlx::query(
-        "INSERT INTO products (sku, upc, name, description, brand, flavor, weight, format, category, base_unit, keywords, thumbnail, active, sale_price)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO products (sku, upc, name, description, brand, category, product_type, gender, size, color, material, style, channel, catalogs, inventory, keywords, thumbnail, active, sale_price)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&product.sku)
     .bind(&product.upc)
     .bind(&product.name)
     .bind(&product.description)
     .bind(&product.brand)
-    .bind(&product.flavor)
-    .bind(&product.weight)
-    .bind(&product.format)
     .bind(&product.category)
-    .bind(&product.base_unit)
+    .bind(&product.product_type)
+    .bind(&product.gender)
+    .bind(&product.size)
+    .bind(&product.color)
+    .bind(&product.material)
+    .bind(&product.style)
+    .bind(&product.channel)
+    .bind(&product.catalogs)
+    .bind(product.inventory)
     .bind(&product.keywords)
     .bind(&product.thumbnail)
     .bind(product.active)
     .bind(product.sale_price)
-    .execute(&mut *tx)
+    .execute(&state.db)
     .await
     .map_err(|e| e.to_string())?;
 
-    let product_id = result.last_insert_rowid();
-
-    if let Some(cost) = calculate_cost_per_unit(
-        product.sale_price,
-        product.weight.as_deref(),
-        product.base_unit.as_deref(),
-    ) {
-        sqlx::query(
-            "INSERT INTO product_costs (product_id, cost_per_unit) VALUES (?, ?)",
-        )
-        .bind(product_id)
-        .bind(cost)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    }
-
-    tx.commit().await.map_err(|e| e.to_string())?;
-    Ok(product_id)
+    Ok(result.last_insert_rowid())
 }
 
 #[tauri::command]
@@ -164,12 +131,11 @@ pub async fn update_product(
     product: NewProduct,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let mut tx = state.db.begin().await.map_err(|e| e.to_string())?;
-
     sqlx::query(
         "UPDATE products SET
-            sku=?, upc=?, name=?, description=?, brand=?, flavor=?,
-            weight=?, format=?, category=?, base_unit=?, keywords=?, thumbnail=?, active=?, sale_price=?
+            sku=?, upc=?, name=?, description=?, brand=?, category=?, product_type=?,
+            gender=?, size=?, color=?, material=?, style=?, channel=?, catalogs=?,
+            inventory=?, keywords=?, thumbnail=?, active=?, sale_price=?
          WHERE id=?",
     )
     .bind(&product.sku)
@@ -177,54 +143,25 @@ pub async fn update_product(
     .bind(&product.name)
     .bind(&product.description)
     .bind(&product.brand)
-    .bind(&product.flavor)
-    .bind(&product.weight)
-    .bind(&product.format)
     .bind(&product.category)
-    .bind(&product.base_unit)
+    .bind(&product.product_type)
+    .bind(&product.gender)
+    .bind(&product.size)
+    .bind(&product.color)
+    .bind(&product.material)
+    .bind(&product.style)
+    .bind(&product.channel)
+    .bind(&product.catalogs)
+    .bind(product.inventory)
     .bind(&product.keywords)
     .bind(&product.thumbnail)
     .bind(product.active)
     .bind(product.sale_price)
     .bind(id)
-    .execute(&mut *tx)
+    .execute(&state.db)
     .await
     .map_err(|e| e.to_string())?;
 
-    if let Some(cost) = calculate_cost_per_unit(
-        product.sale_price,
-        product.weight.as_deref(),
-        product.base_unit.as_deref(),
-    ) {
-        let existing: Option<(i64,)> =
-            sqlx::query_as("SELECT id FROM product_costs WHERE product_id = ?")
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| e.to_string())?;
-
-        if existing.is_some() {
-            sqlx::query(
-                "UPDATE product_costs SET cost_per_unit=?, last_modified=datetime('now') WHERE product_id=?",
-            )
-            .bind(cost)
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?;
-        } else {
-            sqlx::query(
-                "INSERT INTO product_costs (product_id, cost_per_unit) VALUES (?, ?)",
-            )
-            .bind(id)
-            .bind(cost)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?;
-        }
-    }
-
-    tx.commit().await.map_err(|e| e.to_string())?;
     Ok(())
 }
 

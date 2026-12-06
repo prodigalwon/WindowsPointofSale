@@ -1,91 +1,8 @@
-use crate::commands::products::calculate_cost_per_unit;
 use crate::models::NewProduct;
 use crate::AppState;
-use calamine::{open_workbook_auto, Data, Reader};
+use calamine::{open_workbook_auto, Reader};
 use serde::{Deserialize, Serialize};
 use tauri::State;
-
-// ── Weight extraction from product names ─────────────────────────────────────
-
-/// Parsed weight result.
-struct ExtractedWeight {
-    clean_name: String,
-    value: String,    // just the number, e.g. "4" or "2.82"
-    base_unit: String, // "pounds" or "oz"
-}
-
-/// Try to parse a weight token like "4#", "2.2#", "12oz", "5lb", "5lbs".
-/// Returns (number_str, base_unit) on success.
-fn parse_weight_token(token: &str) -> Option<(&str, &'static str)> {
-    let lower = token.to_lowercase();
-
-    let (num_part_len, unit) = if lower.ends_with('#') {
-        (token.len() - 1, "pounds")
-    } else if lower.ends_with("lbs") {
-        (token.len() - 3, "pounds")
-    } else if lower.ends_with("lb") {
-        (token.len() - 2, "pounds")
-    } else if lower.ends_with("oz") {
-        (token.len() - 2, "oz")
-    } else {
-        return None;
-    };
-
-    let num_str = &token[..num_part_len];
-    let _: f64 = num_str.parse().ok()?; // validate it's a number
-    Some((num_str, unit))
-}
-
-/// Try to pull a weight suffix from the front or back of the product name.
-///
-/// Recognised patterns (case-insensitive, decimal-aware):
-///   "Product 4#"     → weight "4",    base_unit "pounds"
-///   "4# Product"     → weight "4",    base_unit "pounds"
-///   "Product 2.2#"   → weight "2.2",  base_unit "pounds"
-///   "12oz Product"   → weight "12",   base_unit "oz"
-///   "Product 2.82oz" → weight "2.82", base_unit "oz"
-///   "5lb Product"    → weight "5",    base_unit "pounds"
-///
-/// Checks the last token first, then the first token.
-/// The cost_per_unit formula (calculate_cost_per_unit) handles lb→oz
-/// conversion: price ÷ (weight × 16) for pounds, price ÷ weight for oz.
-///
-/// Returns None when neither end matches.
-fn extract_weight_from_name(name: &str) -> Option<ExtractedWeight> {
-    let trimmed = name.trim();
-
-    // Try the last token first
-    if let Some(last_space) = trimmed.rfind(char::is_whitespace) {
-        let suffix = &trimmed[last_space + 1..];
-        let prefix = trimmed[..last_space].trim();
-        if !prefix.is_empty() && !suffix.is_empty() {
-            if let Some((num_str, unit)) = parse_weight_token(suffix) {
-                return Some(ExtractedWeight {
-                    clean_name: prefix.to_string(),
-                    value: num_str.to_string(),
-                    base_unit: unit.to_string(),
-                });
-            }
-        }
-    }
-
-    // Try the first token
-    if let Some(first_space) = trimmed.find(char::is_whitespace) {
-        let prefix = &trimmed[..first_space];
-        let rest = trimmed[first_space + 1..].trim();
-        if !prefix.is_empty() && !rest.is_empty() {
-            if let Some((num_str, unit)) = parse_weight_token(prefix) {
-                return Some(ExtractedWeight {
-                    clean_name: rest.to_string(),
-                    value: num_str.to_string(),
-                    base_unit: unit.to_string(),
-                });
-            }
-        }
-    }
-
-    None
-}
 
 /// Strip all non-digit characters from a UPC string.
 fn scrub_upc(raw: &str) -> String {
@@ -104,6 +21,90 @@ pub struct RawSheetData {
     pub total_rows: usize,
 }
 
+/// Read an Excel/ODS workbook's first sheet into (headers, rows) of strings.
+fn load_sheet_calamine(path: &std::path::Path) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
+    let mut workbook =
+        open_workbook_auto(path).map_err(|e| format!("Failed to open file: {e}"))?;
+
+    let sheet_name = workbook
+        .sheet_names()
+        .first()
+        .ok_or("No sheets found in workbook")?
+        .clone();
+
+    let sheet = workbook
+        .worksheet_range(&sheet_name)
+        .map_err(|e| format!("Failed to read sheet: {e}"))?;
+
+    let mut iter = sheet.rows();
+    let headers: Vec<String> = match iter.next() {
+        Some(row) => row.iter().map(|c| c.to_string().trim().to_string()).collect(),
+        None => return Ok((vec![], vec![])),
+    };
+    let rows: Vec<Vec<String>> = iter
+        .map(|row| row.iter().map(|c| c.to_string().trim().to_string()).collect())
+        .filter(|row: &Vec<String>| row.iter().any(|c| !c.is_empty()))
+        .collect();
+    Ok((headers, rows))
+}
+
+/// Read a CSV file into (headers, rows) of strings.
+/// calamine does NOT handle CSV — this uses a real CSV parser, so quoted
+/// fields, embedded commas, and a UTF-8 BOM (Shopify exports) all work.
+fn load_sheet_csv(path: &std::path::Path) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
+    let mut reader = csv::ReaderBuilder::new()
+        .has_headers(false)
+        .flexible(true)
+        .from_path(path)
+        .map_err(|e| format!("Failed to open CSV: {e}"))?;
+
+    let mut all: Vec<Vec<String>> = Vec::new();
+    for rec in reader.records() {
+        let rec = rec.map_err(|e| format!("Failed to read CSV row: {e}"))?;
+        all.push(rec.iter().map(|c| c.trim().to_string()).collect());
+    }
+
+    let mut iter = all.into_iter();
+    let mut headers = match iter.next() {
+        Some(h) => h,
+        None => return Ok((vec![], vec![])),
+    };
+    // Strip a UTF-8 BOM from the first header cell if present
+    if let Some(first) = headers.first_mut() {
+        if let Some(stripped) = first.strip_prefix('\u{feff}') {
+            *first = stripped.to_string();
+        }
+    }
+    let rows: Vec<Vec<String>> = iter
+        .filter(|row| row.iter().any(|c| !c.is_empty()))
+        .collect();
+    Ok((headers, rows))
+}
+
+/// Load any supported sheet by extension. An unknown or missing extension
+/// (seen with some macOS file pickers / renamed exports) falls back to trying
+/// CSV, then Excel, instead of refusing the file outright.
+fn load_sheet(path: &std::path::Path) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+
+    match ext.as_str() {
+        "csv" | "tsv" | "txt" => load_sheet_csv(path),
+        "xlsx" | "xls" | "ods" | "xlsm" => load_sheet_calamine(path),
+        _ => load_sheet_csv(path).or_else(|csv_err| {
+            load_sheet_calamine(path).map_err(|xl_err| {
+                format!(
+                    "Could not read this file as CSV ({csv_err}) or as a spreadsheet ({xl_err}). \
+                     Supported formats: .csv, .xlsx, .xls, .ods"
+                )
+            })
+        }),
+    }
+}
+
 /// Opens a native file picker, reads the first sheet, and returns the raw
 /// headers + rows so the frontend can do its own column mapping.
 #[tauri::command]
@@ -118,59 +119,53 @@ pub async fn pick_and_preview_excel() -> Result<Option<RawSheetData>, String> {
         None => return Ok(None),
     };
 
-    let mut workbook =
-        open_workbook_auto(&path).map_err(|e| format!("Failed to open file: {e}"))?;
-
-    let sheet_name = workbook
-        .sheet_names()
-        .first()
-        .ok_or("No sheets found in workbook")?
-        .clone();
-
-    let sheet = workbook
-        .worksheet_range(&sheet_name)
-        .map_err(|e| format!("Failed to read sheet: {e}"))?;
-
-    let mut iter = sheet.rows();
-
-    let headers: Vec<String> = match iter.next() {
-        Some(row) => row.iter().map(|c| c.to_string().trim().to_string()).collect(),
-        None => {
-            return Ok(Some(RawSheetData {
-                headers: vec![],
-                rows: vec![],
-                total_rows: 0,
-            }))
-        }
-    };
-
-    let rows: Vec<Vec<String>> = iter
-        .map(|row| row.iter().map(|c| c.to_string().trim().to_string()).collect())
-        .filter(|row: &Vec<String>| row.iter().any(|c| !c.is_empty()))
-        .collect();
-
+    let (headers, rows) = load_sheet(&path)?;
     let total_rows = rows.len();
     Ok(Some(RawSheetData { headers, rows, total_rows }))
 }
 
 /// A single row of parsed import data returned to the frontend for preview.
+/// Field names line up with the store's Shopify export headers where one
+/// exists: name=Product, status=Status, inventory=Inventory, category=Category,
+/// channel=Channel, catalogs=Catalogs, gender=Sex, product_type=Product Type,
+/// brand=Vendor.
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ImportRow {
     pub name: Option<String>,
     pub upc: Option<String>,
     pub sku: Option<String>,
     pub brand: Option<String>,
-    pub flavor: Option<String>,
-    pub weight: Option<String>,
-    pub format: Option<String>,
     pub category: Option<String>,
+    #[serde(default)]
+    pub product_type: Option<String>,
+    pub gender: Option<String>,
+    pub size: Option<String>,
+    pub color: Option<String>,
+    pub material: Option<String>,
+    pub style: Option<String>,
+    #[serde(default)]
+    pub channel: Option<String>,
+    #[serde(default)]
+    pub catalogs: Option<String>,
+    #[serde(default)]
+    pub inventory: Option<i64>,
+    /// Raw status string from the sheet (e.g. Shopify "active" / "draft" / "archived").
+    #[serde(default)]
+    pub status: Option<String>,
     pub description: Option<String>,
     pub sale_price: Option<f64>,
     pub cost_per_unit: Option<f64>,
-    pub ingredients: Option<String>,
 }
 
-/// Open a native Windows file picker and parse the selected file.
+/// Shopify-style status string → active flag. Unknown/missing → active.
+fn status_to_active(status: &Option<String>) -> i64 {
+    match status.as_deref().map(|s| s.trim().to_lowercase()) {
+        Some(s) if s == "draft" || s == "archived" || s == "inactive" || s == "0" => 0,
+        _ => 1,
+    }
+}
+
+/// Open a native file picker and parse the selected file.
 /// Returns parsed rows for the frontend to preview before committing.
 #[tauri::command]
 pub async fn pick_and_parse_file() -> Result<Vec<ImportRow>, String> {
@@ -191,10 +186,11 @@ pub async fn pick_and_parse_file() -> Result<Vec<ImportRow>, String> {
         .to_lowercase();
 
     match ext.as_str() {
-        "xlsx" | "xls" | "ods" => parse_excel(&path),
-        "csv" => parse_csv(&path),
         "pdf" => parse_pdf(&path),
-        _ => Err(format!("Unsupported file type: .{}", ext)),
+        _ => {
+            let (headers, rows) = load_sheet(&path)?;
+            Ok(map_string_rows(&headers, &rows))
+        }
     }
 }
 
@@ -213,50 +209,50 @@ pub async fn commit_import(
             _ => continue,
         };
 
-        let sale_price = row.sale_price.unwrap_or(0.0);
-
-        // If weight column wasn't mapped or is empty, try extracting from name
-        let has_weight = row.weight.as_ref().map_or(false, |w| !w.trim().is_empty());
-        let (final_name, extracted_weight, extracted_unit) = if !has_weight {
-            match extract_weight_from_name(&name) {
-                Some(ew) => (ew.clean_name, Some(ew.value), Some(ew.base_unit)),
-                None => (name, None, None),
-            }
-        } else {
-            (name, None, None)
-        };
-
         let product = NewProduct {
             sku: row.sku.filter(|s| !s.trim().is_empty()),
             upc: row.upc.map(|s| scrub_upc(&s)).filter(|s| !s.is_empty()),
-            name: final_name,
+            name,
             description: row.description.filter(|s| !s.trim().is_empty()),
             brand: row.brand.filter(|s| !s.trim().is_empty()),
-            flavor: row.flavor.filter(|s| !s.trim().is_empty()),
-            weight: row.weight.filter(|s| !s.trim().is_empty()).or(extracted_weight),
-            format: row.format.filter(|s| !s.trim().is_empty()),
             category: row.category.filter(|s| !s.trim().is_empty()),
-            base_unit: extracted_unit,
+            product_type: row.product_type.filter(|s| !s.trim().is_empty()),
+            gender: row.gender.filter(|s| !s.trim().is_empty()),
+            size: row.size.filter(|s| !s.trim().is_empty()),
+            color: row.color.filter(|s| !s.trim().is_empty()),
+            material: row.material.filter(|s| !s.trim().is_empty()),
+            style: row.style.filter(|s| !s.trim().is_empty()),
+            channel: row.channel.filter(|s| !s.trim().is_empty()),
+            catalogs: row.catalogs.filter(|s| !s.trim().is_empty()),
+            inventory: row.inventory.unwrap_or(0),
             keywords: None,
             thumbnail: None,
-            active: 1,
-            sale_price,
+            active: status_to_active(&row.status),
+            sale_price: row.sale_price.unwrap_or(0.0),
         };
 
         let result = sqlx::query(
             "INSERT OR IGNORE INTO products
-             (sku, upc, name, description, brand, flavor, weight, format, category, sale_price)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             (sku, upc, name, description, brand, category, product_type, gender, size, color,
+              material, style, channel, catalogs, inventory, active, sale_price)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&product.sku)
         .bind(&product.upc)
         .bind(&product.name)
         .bind(&product.description)
         .bind(&product.brand)
-        .bind(&product.flavor)
-        .bind(&product.weight)
-        .bind(&product.format)
         .bind(&product.category)
+        .bind(&product.product_type)
+        .bind(&product.gender)
+        .bind(&product.size)
+        .bind(&product.color)
+        .bind(&product.material)
+        .bind(&product.style)
+        .bind(&product.channel)
+        .bind(&product.catalogs)
+        .bind(product.inventory)
+        .bind(product.active)
         .bind(product.sale_price)
         .execute(&state.db)
         .await
@@ -265,11 +261,8 @@ pub async fn commit_import(
         let product_id = result.last_insert_rowid();
 
         if result.rows_affected() > 0 {
-            if let Some(cost) = calculate_cost_per_unit(
-                product.sale_price,
-                product.weight.as_deref(),
-                product.base_unit.as_deref(),
-            ) {
+            // Store wholesale cost if the sheet provided one
+            if let Some(cost) = row.cost_per_unit {
                 let _ = sqlx::query(
                     "INSERT OR IGNORE INTO product_costs (product_id, cost_per_unit) VALUES (?, ?)",
                 )
@@ -277,23 +270,6 @@ pub async fn commit_import(
                 .bind(cost)
                 .execute(&state.db)
                 .await;
-            }
-            // Upsert ingredients if provided
-            if let Some(ref ing) = row.ingredients {
-                let ing = ing.trim();
-                if !ing.is_empty() {
-                    let _ = sqlx::query(
-                        "INSERT INTO product_ingredients (product_id, ingredients)
-                         VALUES (?, ?)
-                         ON CONFLICT(product_id) DO UPDATE
-                         SET ingredients = excluded.ingredients,
-                             last_modified = datetime('now')",
-                    )
-                    .bind(product_id)
-                    .bind(ing)
-                    .execute(&state.db)
-                    .await;
-                }
             }
             inserted += 1;
         }
@@ -349,33 +325,9 @@ pub async fn update_products_from_import(
         let upc = scrub_upc(raw_upc);
         if upc.is_empty() { continue; }
 
-        // Try extracting weight from name if weight column wasn't provided
-        let has_weight = row.weight.as_ref().map_or(false, |w| !w.trim().is_empty());
-        let extracted = if !has_weight {
-            row.name.as_deref().and_then(extract_weight_from_name)
-        } else {
-            None
-        };
-
         // Build SET clauses dynamically — only include fields that are present
         let mut sets: Vec<String> = Vec::new();
         let mut vals: Vec<String> = Vec::new();
-
-        // If we extracted weight from name, use the cleaned name instead
-        if let Some(ref ew) = extracted {
-            if row.name.is_some() {
-                sets.push("name = ?".to_string());
-                vals.push(ew.clean_name.clone());
-            }
-        } else {
-            if let Some(v) = &row.name {
-                let v = v.trim();
-                if !v.is_empty() {
-                    sets.push("name = ?".to_string());
-                    vals.push(v.to_string());
-                }
-            }
-        }
 
         macro_rules! push_field {
             ($field:expr, $col:literal) => {
@@ -389,25 +341,29 @@ pub async fn update_products_from_import(
             };
         }
 
-        push_field!(row.sku,         "sku");
-        push_field!(row.brand,       "brand");
-        push_field!(row.flavor,      "flavor");
-        push_field!(row.format,      "format");
-        push_field!(row.category,    "category");
-        push_field!(row.description, "description");
+        push_field!(row.name,         "name");
+        push_field!(row.sku,          "sku");
+        push_field!(row.brand,        "brand");
+        push_field!(row.category,     "category");
+        push_field!(row.product_type, "product_type");
+        push_field!(row.gender,       "gender");
+        push_field!(row.size,         "size");
+        push_field!(row.color,        "color");
+        push_field!(row.material,     "material");
+        push_field!(row.style,        "style");
+        push_field!(row.channel,      "channel");
+        push_field!(row.catalogs,     "catalogs");
+        push_field!(row.description,  "description");
 
-        // Weight: use extracted value or the mapped column
-        if let Some(ref ew) = extracted {
-            sets.push("weight = ?".to_string());
-            vals.push(ew.value.clone());
-            sets.push("base_unit = ?".to_string());
-            vals.push(ew.base_unit.clone());
-        } else {
-            push_field!(row.weight, "weight");
+        if let Some(inv) = row.inventory {
+            sets.push("inventory = ?".to_string());
+            vals.push(inv.to_string());
         }
-
-        let sale_price = row.sale_price;
-        if let Some(price) = sale_price {
+        if row.status.as_ref().map_or(false, |s| !s.trim().is_empty()) {
+            sets.push("active = ?".to_string());
+            vals.push(status_to_active(&row.status).to_string());
+        }
+        if let Some(price) = row.sale_price {
             sets.push("sale_price = ?".to_string());
             vals.push(price.to_string());
         }
@@ -426,81 +382,31 @@ pub async fn update_products_from_import(
 
         let result = query.execute(&state.db).await.map_err(|e| e.to_string())?;
         if result.rows_affected() > 0 {
-            // Recalculate cost_per_unit if we extracted weight
-            if let Some(ref ew) = extracted {
-                let effective_price: Option<f64> = if let Some(p) = sale_price {
-                    Some(p)
-                } else {
-                    sqlx::query_scalar::<_, f64>(
-                        "SELECT sale_price FROM products WHERE upc = ?",
+            // Upsert wholesale cost if the sheet provided one
+            if let Some(cost) = row.cost_per_unit {
+                let product_id: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM products WHERE upc = ?",
+                )
+                .bind(&upc)
+                .fetch_optional(&state.db)
+                .await
+                .ok()
+                .flatten();
+
+                if let Some(pid) = product_id {
+                    let _ = sqlx::query(
+                        "DELETE FROM product_costs WHERE product_id = ?",
                     )
-                    .bind(&upc)
-                    .fetch_optional(&state.db)
-                    .await
-                    .ok()
-                    .flatten()
-                };
-
-                if let Some(price) = effective_price {
-                    if let Some(cost) = calculate_cost_per_unit(
-                        price,
-                        Some(&ew.value),
-                        Some(&ew.base_unit),
-                    ) {
-                        let product_id: Option<i64> = sqlx::query_scalar(
-                            "SELECT id FROM products WHERE upc = ?",
-                        )
-                        .bind(&upc)
-                        .fetch_optional(&state.db)
-                        .await
-                        .ok()
-                        .flatten();
-
-                        if let Some(pid) = product_id {
-                            let _ = sqlx::query(
-                                "DELETE FROM product_costs WHERE product_id = ?",
-                            )
-                            .bind(pid)
-                            .execute(&state.db)
-                            .await;
-                            let _ = sqlx::query(
-                                "INSERT INTO product_costs (product_id, cost_per_unit) VALUES (?, ?)",
-                            )
-                            .bind(pid)
-                            .bind(cost)
-                            .execute(&state.db)
-                            .await;
-                        }
-                    }
-                }
-            }
-
-            // Upsert ingredients if provided
-            if let Some(ref ing) = row.ingredients {
-                let ing = ing.trim();
-                if !ing.is_empty() {
-                    let product_id: Option<i64> = sqlx::query_scalar(
-                        "SELECT id FROM products WHERE upc = ?",
+                    .bind(pid)
+                    .execute(&state.db)
+                    .await;
+                    let _ = sqlx::query(
+                        "INSERT INTO product_costs (product_id, cost_per_unit) VALUES (?, ?)",
                     )
-                    .bind(&upc)
-                    .fetch_optional(&state.db)
-                    .await
-                    .ok()
-                    .flatten();
-
-                    if let Some(pid) = product_id {
-                        let _ = sqlx::query(
-                            "INSERT INTO product_ingredients (product_id, ingredients)
-                             VALUES (?, ?)
-                             ON CONFLICT(product_id) DO UPDATE
-                             SET ingredients = excluded.ingredients,
-                                 last_modified = datetime('now')",
-                        )
-                        .bind(pid)
-                        .bind(ing)
-                        .execute(&state.db)
-                        .await;
-                    }
+                    .bind(pid)
+                    .bind(cost)
+                    .execute(&state.db)
+                    .await;
                 }
             }
 
@@ -513,30 +419,10 @@ pub async fn update_products_from_import(
 
 // ── PARSERS ──────────────────────────────────────────────────────────────────
 
-fn parse_excel(path: &std::path::Path) -> Result<Vec<ImportRow>, String> {
-    let mut workbook =
-        open_workbook_auto(path).map_err(|e| format!("Failed to open file: {e}"))?;
-
-    let sheet_names = workbook.sheet_names().to_vec();
-    let sheet_name = sheet_names
-        .first()
-        .ok_or("No sheets found in workbook")?
-        .clone();
-
-    let sheet = workbook
-        .worksheet_range(&sheet_name)
-        .map_err(|e| format!("Failed to read sheet: {e}"))?;
-
-    let mut rows_iter = sheet.rows();
-
-    // First row = headers
-    let headers: Vec<String> = match rows_iter.next() {
-        Some(row) => row
-            .iter()
-            .map(|c| c.to_string().trim().to_lowercase())
-            .collect(),
-        None => return Ok(vec![]),
-    };
+/// Map raw string rows (from CSV or a spreadsheet) onto ImportRows using
+/// flexible header matching.
+fn map_string_rows(raw_headers: &[String], rows: &[Vec<String>]) -> Vec<ImportRow> {
+    let headers: Vec<String> = raw_headers.iter().map(|h| h.trim().to_lowercase()).collect();
 
     let col = |names: &[&str]| -> Option<usize> {
         names.iter().find_map(|n| {
@@ -546,44 +432,48 @@ fn parse_excel(path: &std::path::Path) -> Result<Vec<ImportRow>, String> {
         })
     };
 
-    // Map header columns to our fields — flexible matching
-    let idx_name        = col(&["product name", "name", "item name", "item", "product"]);
+    // Map header columns to our fields — flexible matching.
+    // "product type" is checked before "name"'s bare "product" pattern, and
+    // "catalogs" before "category", so Shopify exports map unambiguously.
+    let idx_product_type = col(&["product type", "prod type", "item type"]);
+    // Bare "product" must not capture a "Product Type" column
+    let idx_name = col(&["product name", "title", "name", "item name", "item"])
+        .or_else(|| headers.iter().position(|h| h.contains("product") && !h.contains("type")));
     let idx_upc         = col(&["upc", "barcode", "ean", "upc code", "bar code"]);
     let idx_sku         = col(&["sku", "item #", "item number", "sku #", "item no"]);
     let idx_brand       = col(&["brand", "manufacturer", "vendor", "mfr"]);
-    let idx_flavor      = col(&["flavor", "flavour", "variety", "scent"]);
-    let idx_weight      = col(&["weight", "size", "oz", "lbs", "net wt"]);
-    let idx_format      = col(&["format", "form", "type", "product type"]);
-    let idx_category    = col(&["category", "cat", "dept", "department", "section"]);
+    let idx_catalogs    = col(&["catalogs", "catalog"]);
+    let idx_category    = col(&["category", "dept", "department", "section"]);
+    let idx_channel     = col(&["channel"]);
+    let idx_gender      = col(&["gender", "sex", "mens/womens", "men/women"]);
+    let idx_size        = col(&["size", "sz"]);
+    let idx_color       = col(&["color", "colour", "colorway"]);
+    let idx_material    = col(&["material", "fabric", "composition"]);
+    let idx_style       = col(&["style", "style #", "style number", "style no", "fit"]);
+    let idx_inventory   = col(&["inventory", "qty", "quantity", "stock", "on hand"]);
+    let idx_status      = col(&["status"]);
     let idx_description = col(&["description", "desc", "detail", "notes"]);
     let idx_sale_price  = col(&["sale price", "retail", "retail price", "price", "msrp", "srp"]);
     let idx_cost        = col(&["cost", "unit cost", "cost per unit", "wholesale", "dealer"]);
 
     let mut results = Vec::new();
 
-    for row in rows_iter {
+    for row in rows {
         let cell = |idx: Option<usize>| -> Option<String> {
             idx.and_then(|i| row.get(i))
-                .map(|c| c.to_string().trim().to_string())
+                .map(|c| c.trim().to_string())
                 .filter(|s| !s.is_empty() && s != "N/A" && s != "-")
         };
 
-        let parse_price = |c: &Data| -> Option<f64> {
-            match c {
-                Data::Float(f) => Some(*f),
-                Data::Int(n) => Some(*n as f64),
-                Data::String(s) => s.replace(['$', ',', ' '], "").parse::<f64>().ok(),
-                _ => None,
-            }
+        let parse_price = |idx: Option<usize>| -> Option<f64> {
+            cell(idx).and_then(|s| s.replace(['$', ',', ' '], "").parse::<f64>().ok())
         };
 
-        let sale_price = idx_sale_price
-            .and_then(|i| row.get(i))
-            .and_then(parse_price);
-
-        let cost_per_unit = idx_cost
-            .and_then(|i| row.get(i))
-            .and_then(parse_price);
+        let sale_price    = parse_price(idx_sale_price);
+        let cost_per_unit = parse_price(idx_cost);
+        let inventory = cell(idx_inventory)
+            .and_then(|s| s.replace(',', "").trim().parse::<f64>().ok())
+            .map(|f| f as i64);
 
         // Skip completely empty rows
         if cell(idx_name).is_none() && cell(idx_upc).is_none() {
@@ -595,23 +485,24 @@ fn parse_excel(path: &std::path::Path) -> Result<Vec<ImportRow>, String> {
             upc: cell(idx_upc).map(|s| scrub_upc(&s)).filter(|s| !s.is_empty()),
             sku: cell(idx_sku),
             brand: cell(idx_brand),
-            flavor: cell(idx_flavor),
-            weight: cell(idx_weight),
-            format: cell(idx_format),
             category: cell(idx_category),
+            product_type: cell(idx_product_type),
+            gender: cell(idx_gender),
+            size: cell(idx_size),
+            color: cell(idx_color),
+            material: cell(idx_material),
+            style: cell(idx_style),
+            channel: cell(idx_channel),
+            catalogs: cell(idx_catalogs),
+            inventory,
+            status: cell(idx_status),
             description: cell(idx_description),
             sale_price,
             cost_per_unit,
-            ingredients: None,
         });
     }
 
-    Ok(results)
-}
-
-fn parse_csv(path: &std::path::Path) -> Result<Vec<ImportRow>, String> {
-    // Treat CSV as a single-sheet Excel via calamine
-    parse_excel(path)
+    results
 }
 
 fn parse_pdf(path: &std::path::Path) -> Result<Vec<ImportRow>, String> {
@@ -645,14 +536,20 @@ fn parse_pdf(path: &std::path::Path) -> Result<Vec<ImportRow>, String> {
             upc,
             sku: None,
             brand: None,
-            flavor: None,
-            weight: extract_weight_from_line(line),
-            format: None,
             category: None,
+            product_type: None,
+            gender: None,
+            size: None,
+            color: None,
+            material: None,
+            style: None,
+            channel: None,
+            catalogs: None,
+            inventory: None,
+            status: None,
             description: None,
             sale_price: price,
             cost_per_unit: None,
-            ingredients: None,
         });
     }
 
@@ -686,25 +583,6 @@ fn extract_upc_from_line(line: &str) -> Option<String> {
         let digits: String = token.chars().filter(|c| c.is_ascii_digit()).collect();
         if digits.len() == 12 || digits.len() == 13 {
             return Some(digits);
-        }
-    }
-    None
-}
-
-fn extract_weight_from_line(line: &str) -> Option<String> {
-    let lower = line.to_lowercase();
-    for token in lower.split_whitespace() {
-        if token.ends_with("oz") || token.ends_with("lb") || token.ends_with("lbs") || token.ends_with("kg") {
-            return Some(token.to_string());
-        }
-    }
-    // Also check "X oz" / "X lb" patterns (two tokens)
-    let words: Vec<&str> = lower.split_whitespace().collect();
-    for i in 0..words.len().saturating_sub(1) {
-        if words[i].parse::<f64>().is_ok()
-            && matches!(words[i + 1], "oz" | "lb" | "lbs" | "kg" | "g")
-        {
-            return Some(format!("{} {}", words[i], words[i + 1]));
         }
     }
     None

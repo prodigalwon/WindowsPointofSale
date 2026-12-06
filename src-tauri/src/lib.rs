@@ -1,8 +1,5 @@
 mod commands;
 mod db;
-#[cfg(windows)]
-mod dpapi;
-mod secret;
 mod models;
 
 use sqlx::SqlitePool;
@@ -10,7 +7,6 @@ use tauri::Manager;
 
 pub struct AppState {
     pub db: SqlitePool,
-    pub astro: commands::astro::AstroAuth,
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -24,19 +20,10 @@ pub fn run() {
                     .await
                     .expect("Failed to initialize database")
             });
-            let astro = commands::astro::AstroAuth::new(db.clone());
-            let worker_db = db.clone();
-            let worker_astro = astro.clone();
-            app.manage(AppState {
-                db,
-                astro,
-            });
+            app.manage(AppState { db });
 
             // Start the 6 PM daily backup scheduler
             commands::backup::start_backup_scheduler(app.handle().clone());
-
-            // Start the Astro Loyalty sync worker
-            commands::astro_sync::start_sync_worker(worker_db, worker_astro);
 
             Ok(())
         })
@@ -69,6 +56,8 @@ pub fn run() {
             commands::admin::check_password_set,
             commands::admin::verify_admin_password,
             commands::admin::set_admin_password,
+            commands::admin::get_sales_tax_rate,
+            commands::admin::set_sales_tax_rate,
             // Backup
             commands::backup::list_removable_drives,
             commands::backup::backup_to_flash_drive,
@@ -91,26 +80,19 @@ pub fn run() {
             commands::analytics::get_top_customers,
             commands::analytics::get_customer_analytics,
             commands::analytics::get_product_purchase_history,
-            // Ingredients
-            commands::ingredients::get_product_ingredients,
-            commands::ingredients::set_product_ingredients,
-            commands::ingredients::search_by_ingredients,
-            // Astro
-            commands::astro::astro_save_config,
-            commands::astro::astro_get_config_status,
-            commands::astro::astro_test_auth,
-            commands::astro::astro_get_customer_status,
-            commands::astro::astro_search_customer,
-            commands::astro::astro_search_customer_by_name,
-            commands::astro::astro_add_customer,
-            commands::astro::astro_link_customer,
-            commands::astro::astro_queue_sale,
-            commands::astro::astro_sync_all_customers,
-            commands::astro::astro_get_checkout_loyalty,
+            commands::analytics::get_product_categories,
+            commands::analytics::get_promo_baseline,
             // Transactions
             commands::transactions::search_transactions,
             commands::transactions::void_transaction,
             commands::transactions::remove_transaction_item,
+            // Sync (vendor-agnostic; Shopify is the first provider)
+            commands::sync::get_sync_status,
+            commands::sync::save_sync_config,
+            commands::sync::clear_sync_config,
+            commands::sync::test_sync_connection,
+            commands::sync::sync_pull_products,
+            commands::sync::get_sync_log,
             // Merge
             commands::merge::get_duplicate_products,
             commands::merge::merge_products,

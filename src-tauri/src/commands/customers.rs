@@ -40,14 +40,13 @@ pub async fn create_customer(
     state: State<'_, AppState>,
 ) -> Result<i64, String> {
     let result = sqlx::query(
-        "INSERT INTO customers (nickname, full_name, phone, email, astro_id)
-         VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO customers (nickname, full_name, phone, email)
+         VALUES (?, ?, ?, ?)",
     )
     .bind(&customer.nickname)
     .bind(&customer.full_name)
     .bind(&customer.phone)
     .bind(&customer.email)
-    .bind(&customer.astro_id)
     .execute(&state.db)
     .await
     .map_err(|e| e.to_string())?;
@@ -62,14 +61,13 @@ pub async fn update_customer(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     sqlx::query(
-        "UPDATE customers SET nickname=?, full_name=?, phone=?, email=?, astro_id=?,
+        "UPDATE customers SET nickname=?, full_name=?, phone=?, email=?,
          last_modified=datetime('now') WHERE id=?",
     )
     .bind(&customer.nickname)
     .bind(&customer.full_name)
     .bind(&customer.phone)
     .bind(&customer.email)
-    .bind(&customer.astro_id)
     .bind(id)
     .execute(&state.db)
     .await

@@ -155,6 +155,21 @@ pub async fn void_transaction(
         .await
         .map_err(|e| e.to_string())?;
 
+    // Return the voided items to stock
+    sqlx::query(
+        "UPDATE products
+         SET inventory = inventory + (
+             SELECT COALESCE(SUM(ti.quantity), 0) FROM transaction_items ti
+             WHERE ti.transaction_id = ? AND ti.product_id = products.id
+         )
+         WHERE id IN (SELECT product_id FROM transaction_items WHERE transaction_id = ?)",
+    )
+    .bind(transaction_id)
+    .bind(transaction_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
     if let Some(cust_id) = customer_id {
         // Remove points earned; restore points if reward was redeemed
         let points_back = if reward_redeemed == 1 { REWARD_THRESHOLD } else { 0.0 };
@@ -195,15 +210,15 @@ pub async fn remove_transaction_item(
     let mut tx = state.db.begin().await.map_err(|e| e.to_string())?;
 
     // Get item info
-    let item: Option<(i64, f64, i64)> = sqlx::query_as(
-        "SELECT transaction_id, sale_price, quantity FROM transaction_items WHERE id = ?",
+    let item: Option<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT transaction_id, product_id, quantity FROM transaction_items WHERE id = ?",
     )
     .bind(item_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
 
-    let (transaction_id, _, _) = match item {
+    let (transaction_id, product_id, item_quantity) = match item {
         Some(r) => r,
         None => return Err("Item not found".to_string()),
     };
@@ -222,9 +237,16 @@ pub async fn remove_transaction_item(
         None => return Err("Transaction not found or is already voided".to_string()),
     };
 
-    // Delete the item
+    // Delete the item and return it to stock
     sqlx::query("DELETE FROM transaction_items WHERE id = ?")
         .bind(item_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    sqlx::query("UPDATE products SET inventory = inventory + ? WHERE id = ?")
+        .bind(item_quantity)
+        .bind(product_id)
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;

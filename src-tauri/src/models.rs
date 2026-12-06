@@ -8,11 +8,16 @@ pub struct Product {
     pub name: String,
     pub description: Option<String>,
     pub brand: Option<String>,
-    pub flavor: Option<String>,
-    pub weight: Option<String>,
-    pub format: Option<String>,
     pub category: Option<String>,
-    pub base_unit: Option<String>,
+    pub product_type: Option<String>,
+    pub gender: Option<String>,
+    pub size: Option<String>,
+    pub color: Option<String>,
+    pub material: Option<String>,
+    pub style: Option<String>,
+    pub channel: Option<String>,
+    pub catalogs: Option<String>,
+    pub inventory: i64,
     pub keywords: Option<String>,
     pub thumbnail: Option<String>,
     pub active: i64,
@@ -27,11 +32,17 @@ pub struct NewProduct {
     pub name: String,
     pub description: Option<String>,
     pub brand: Option<String>,
-    pub flavor: Option<String>,
-    pub weight: Option<String>,
-    pub format: Option<String>,
     pub category: Option<String>,
-    pub base_unit: Option<String>,
+    pub product_type: Option<String>,
+    pub gender: Option<String>,
+    pub size: Option<String>,
+    pub color: Option<String>,
+    pub material: Option<String>,
+    pub style: Option<String>,
+    pub channel: Option<String>,
+    pub catalogs: Option<String>,
+    #[serde(default)]
+    pub inventory: i64,
     pub keywords: Option<String>,
     pub thumbnail: Option<String>,
     pub active: i64,
@@ -53,7 +64,6 @@ pub struct Customer {
     pub full_name: Option<String>,
     pub phone: Option<String>,
     pub email: Option<String>,
-    pub astro_id: Option<String>,
     pub local_points: f64,
     pub created_at: String,
     pub last_modified: String,
@@ -65,7 +75,6 @@ pub struct NewCustomer {
     pub full_name: Option<String>,
     pub phone: Option<String>,
     pub email: Option<String>,
-    pub astro_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
@@ -78,27 +87,6 @@ pub struct LoyaltyEvent {
     pub created_at: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, sqlx::FromRow, Clone)]
-pub struct ProductWithIngredients {
-    pub id: i64,
-    pub sku: Option<String>,
-    pub upc: Option<String>,
-    pub name: String,
-    pub description: Option<String>,
-    pub brand: Option<String>,
-    pub flavor: Option<String>,
-    pub weight: Option<String>,
-    pub format: Option<String>,
-    pub category: Option<String>,
-    pub base_unit: Option<String>,
-    pub keywords: Option<String>,
-    pub thumbnail: Option<String>,
-    pub active: i64,
-    pub sale_price: f64,
-    pub last_modified: String,
-    pub ingredients: String,
-}
-
 /// One row in the housekeeping report — every product with aggregated activity stats.
 #[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
 pub struct HousekeepingRow {
@@ -107,10 +95,10 @@ pub struct HousekeepingRow {
     pub upc: Option<String>,
     pub name: String,
     pub brand: Option<String>,
-    pub flavor: Option<String>,
-    pub weight: Option<String>,
-    pub format: Option<String>,
     pub category: Option<String>,
+    pub gender: Option<String>,
+    pub size: Option<String>,
+    pub color: Option<String>,
     pub active: i64,
     pub sale_price: f64,
     /// Absolute last-sold timestamp (ignores time window filter).
@@ -152,6 +140,21 @@ pub struct CustomerDataPoint {
     pub day: String,
     pub event_type: String,
     pub value: f64,
+}
+
+/// Aggregated category sales for the promo-discount optimizer.
+/// Sums are raw so the frontend can derive averages and blend in assumptions.
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
+pub struct PromoBaseline {
+    pub units_sold: i64,
+    pub revenue: f64,
+    /// Units whose product has a product_costs row.
+    pub units_with_cost: i64,
+    /// Σ quantity × cost_per_unit over units with cost data.
+    pub cost_total: f64,
+    /// Units sold in transactions containing 2+ units of the category.
+    pub multi_units: i64,
+    pub transaction_count: i64,
 }
 
 /// One purchase record for the recall/purchase-history view.

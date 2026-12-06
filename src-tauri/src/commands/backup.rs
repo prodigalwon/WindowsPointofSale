@@ -148,6 +148,17 @@ fn find_drives() -> Vec<DriveInfo> {
         .collect()
 }
 
+/// Other platforms (e.g. Linux dev builds): no removable-drive support.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn find_drives() -> Vec<DriveInfo> {
+    vec![]
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn format_drive(_drive_root: &str) -> Result<String, String> {
+    Err("Drive formatting is not supported on this platform".to_string())
+}
+
 /// Preferred-drive id for a drive root chosen in the UI.
 fn drive_id_from_root(root: &str) -> String {
     #[cfg(windows)]
@@ -210,6 +221,7 @@ fn format_drive(drive_root: &str) -> Result<String, String> {
         .ok_or_else(|| "drive was formatted but did not remount".to_string())
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 fn command_error(out: &std::process::Output) -> String {
     let stderr = String::from_utf8_lossy(&out.stderr);
     if !stderr.trim().is_empty() {
@@ -225,14 +237,14 @@ fn copy_db_to_drive(app: &AppHandle, drive_root: &str) -> Result<String, String>
         .path()
         .app_data_dir()
         .map_err(|e| e.to_string())?
-        .join("jackie_pos.db");
+        .join("golf_pos.db");
 
     if !db_path.exists() {
         return Err("Database file not found.".to_string());
     }
 
     let timestamp = Local::now().format("%Y%m%d_%H%M%S");
-    let dest = PathBuf::from(drive_root).join(format!("jackie_pos_backup_{}.db", timestamp));
+    let dest = PathBuf::from(drive_root).join(format!("golf_pos_backup_{}.db", timestamp));
 
     std::fs::copy(&db_path, &dest).map_err(|e| format!("Copy failed: {e}"))?;
 

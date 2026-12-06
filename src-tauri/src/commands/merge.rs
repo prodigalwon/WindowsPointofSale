@@ -1,58 +1,29 @@
-use crate::models::NewProduct;
+use crate::models::{NewProduct, Product};
 use crate::AppState;
-use serde::Serialize;
 use tauri::State;
-
-/// Product with optional ingredients for the duplicates view.
-#[derive(Debug, Serialize, sqlx::FromRow)]
-pub struct ProductWithOptIngredients {
-    pub id: i64,
-    pub sku: Option<String>,
-    pub upc: Option<String>,
-    pub name: String,
-    pub description: Option<String>,
-    pub brand: Option<String>,
-    pub flavor: Option<String>,
-    pub weight: Option<String>,
-    pub format: Option<String>,
-    pub category: Option<String>,
-    pub base_unit: Option<String>,
-    pub keywords: Option<String>,
-    pub thumbnail: Option<String>,
-    pub active: i64,
-    pub sale_price: f64,
-    pub last_modified: String,
-    pub ingredients: Option<String>,
-}
 
 /// Returns every group of products that share the same non-empty UPC.
 /// Each inner Vec contains 2+ products with that UPC.
-/// Includes ingredient data via LEFT JOIN.
 #[tauri::command]
 pub async fn get_duplicate_products(
     state: State<'_, AppState>,
-) -> Result<Vec<Vec<ProductWithOptIngredients>>, String> {
-    let products: Vec<ProductWithOptIngredients> = sqlx::query_as(
-        "SELECT p.id, p.sku, p.upc, p.name, p.description, p.brand, p.flavor,
-                p.weight, p.format, p.category, p.base_unit, p.keywords,
-                p.thumbnail, p.active, p.sale_price, p.last_modified,
-                pi.ingredients
-         FROM products p
-         LEFT JOIN product_ingredients pi ON p.id = pi.product_id
-         WHERE p.upc IS NOT NULL AND p.upc != ''
-           AND p.upc IN (
+) -> Result<Vec<Vec<Product>>, String> {
+    let products: Vec<Product> = sqlx::query_as(
+        "SELECT * FROM products
+         WHERE upc IS NOT NULL AND upc != ''
+           AND upc IN (
                SELECT upc FROM products
                WHERE upc IS NOT NULL AND upc != ''
                GROUP BY upc HAVING COUNT(*) > 1
            )
-         ORDER BY p.upc, p.id",
+         ORDER BY upc, id",
     )
     .fetch_all(&state.db)
     .await
     .map_err(|e| e.to_string())?;
 
     // Group consecutive rows with the same UPC
-    let mut groups: Vec<Vec<ProductWithOptIngredients>> = Vec::new();
+    let mut groups: Vec<Vec<Product>> = Vec::new();
     let mut current_upc: Option<String> = None;
     for p in products {
         let upc = p.upc.clone().unwrap_or_default();
@@ -66,37 +37,27 @@ pub async fn get_duplicate_products(
     Ok(groups)
 }
 
-/// Look up all products with a given UPC, including ingredients.
+/// Look up all products with a given UPC.
 /// Used by barcode scan in the Duplicates view.
 #[tauri::command]
 pub async fn get_duplicates_by_upc(
     upc: String,
     state: State<'_, AppState>,
-) -> Result<Vec<ProductWithOptIngredients>, String> {
-    let products: Vec<ProductWithOptIngredients> = sqlx::query_as(
-        "SELECT p.id, p.sku, p.upc, p.name, p.description, p.brand, p.flavor,
-                p.weight, p.format, p.category, p.base_unit, p.keywords,
-                p.thumbnail, p.active, p.sale_price, p.last_modified,
-                pi.ingredients
-         FROM products p
-         LEFT JOIN product_ingredients pi ON p.id = pi.product_id
-         WHERE p.upc = ?
-         ORDER BY p.id",
+) -> Result<Vec<Product>, String> {
+    sqlx::query_as::<_, Product>(
+        "SELECT * FROM products WHERE upc = ? ORDER BY id",
     )
     .bind(&upc)
     .fetch_all(&state.db)
     .await
-    .map_err(|e| e.to_string())?;
-
-    Ok(products)
+    .map_err(|e| e.to_string())
 }
 
 /// Merges a group of duplicate product records:
 ///   1. INSERTs a brand-new product row with the caller-supplied `product` fields.
 ///   2. Reassigns all transaction_items and activity_log rows from every source ID → new ID.
 ///   3. Copies product_costs from the first source that has one (if the new row needs it).
-///   4. Writes the caller-supplied ingredients (if any) to product_ingredients.
-///   5. Sets every source product to active = 0 WITHOUT changing any other field,
+///   4. Sets every source product to active = 0 WITHOUT changing any other field,
 ///      preserving historical integrity for reporting.
 ///
 /// All steps run inside a single transaction.
@@ -104,7 +65,6 @@ pub async fn get_duplicates_by_upc(
 pub async fn merge_products(
     source_ids: Vec<i64>,
     product: NewProduct,
-    ingredients: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     if source_ids.is_empty() {
@@ -122,12 +82,24 @@ pub async fn merge_products(
             .map_err(|e| e.to_string())?;
     }
 
+    // Combined stock of all source records — the merged record carries it all
+    let placeholders = source_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let inv_sql = format!(
+        "SELECT COALESCE(SUM(inventory), 0) FROM products WHERE id IN ({})",
+        placeholders
+    );
+    let mut inv_query = sqlx::query_scalar::<_, i64>(&inv_sql);
+    for &src_id in &source_ids {
+        inv_query = inv_query.bind(src_id);
+    }
+    let total_inventory: i64 = inv_query.fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+
     // 1. Insert the new merged product record (always active)
     let new_id: i64 = sqlx::query_scalar(
         "INSERT INTO products
-            (sku, upc, name, description, brand, flavor, weight, format, category,
-             base_unit, keywords, thumbnail, active, sale_price, last_modified)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, datetime('now'))
+            (sku, upc, name, description, brand, category, product_type, gender, size, color,
+             material, style, channel, catalogs, inventory, keywords, thumbnail, active, sale_price, last_modified)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, datetime('now'))
          RETURNING id",
     )
     .bind(&product.sku)
@@ -135,11 +107,16 @@ pub async fn merge_products(
     .bind(&product.name)
     .bind(&product.description)
     .bind(&product.brand)
-    .bind(&product.flavor)
-    .bind(&product.weight)
-    .bind(&product.format)
     .bind(&product.category)
-    .bind(&product.base_unit)
+    .bind(&product.product_type)
+    .bind(&product.gender)
+    .bind(&product.size)
+    .bind(&product.color)
+    .bind(&product.material)
+    .bind(&product.style)
+    .bind(&product.channel)
+    .bind(&product.catalogs)
+    .bind(total_inventory)
     .bind(&product.keywords)
     .bind(&product.thumbnail)
     .bind(product.sale_price)
@@ -181,23 +158,7 @@ pub async fn merge_products(
         }
     }
 
-    // 4. Write ingredients for the new product (if provided)
-    if let Some(ref ing) = ingredients {
-        let ing = ing.trim();
-        if !ing.is_empty() {
-            sqlx::query(
-                "INSERT INTO product_ingredients (product_id, ingredients)
-                 VALUES (?, ?)",
-            )
-            .bind(new_id)
-            .bind(ing)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?;
-        }
-    }
-
-    // 5. Deactivate all source records — preserve every other field for reporting
+    // 4. Deactivate all source records — preserve every other field for reporting
     for &src_id in &source_ids {
         sqlx::query(
             "UPDATE products SET active = 0, last_modified = datetime('now') WHERE id = ?",
