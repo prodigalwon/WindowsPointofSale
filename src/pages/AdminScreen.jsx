@@ -589,6 +589,12 @@ function ChangePassword() {
   const [confirm, setConfirm] = useState("");
   const [msg, setMsg] = useState(null);
   const [error, setError] = useState(null);
+  // false until the user has replaced the seeded default password
+  const [passwordIsSet, setPasswordIsSet] = useState(true);
+
+  useEffect(() => {
+    invoke("check_password_set").then(setPasswordIsSet).catch(() => {});
+  }, []);
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -609,6 +615,7 @@ function ChangePassword() {
       });
       setMsg("Password updated successfully.");
       setCurrent(""); setNext(""); setConfirm("");
+      setPasswordIsSet(true);
     } catch (err) {
       setError(String(err));
     }
@@ -617,14 +624,22 @@ function ChangePassword() {
   return (
     <div className="flex items-center justify-center h-full">
       <form onSubmit={handleSubmit} className="flex flex-col gap-4 w-80">
-        <h3 className="text-lg font-semibold text-slate-200 mb-2">Change Admin Password</h3>
-        <input
-          type="password"
-          value={current}
-          onChange={(e) => setCurrent(e.target.value)}
-          placeholder="Current password"
-          className="bg-slate-700 border border-slate-600 focus:border-amber-500 rounded-xl px-4 py-3 text-white outline-none"
-        />
+        <h3 className="text-lg font-semibold text-slate-200 mb-2">
+          {passwordIsSet ? "Change Admin Password" : "Set Admin Password"}
+        </h3>
+        {passwordIsSet ? (
+          <input
+            type="password"
+            value={current}
+            onChange={(e) => setCurrent(e.target.value)}
+            placeholder="Current password"
+            className="bg-slate-700 border border-slate-600 focus:border-amber-500 rounded-xl px-4 py-3 text-white outline-none"
+          />
+        ) : (
+          <p className="text-slate-400 text-sm bg-slate-800 border border-slate-700 rounded-xl px-4 py-3">
+            First-time setup — no current password needed. Choose the admin password below.
+          </p>
+        )}
         <input
           type="password"
           value={next}

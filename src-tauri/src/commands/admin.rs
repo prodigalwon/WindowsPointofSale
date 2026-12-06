@@ -38,14 +38,17 @@ pub async fn set_admin_password(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     // Inline verification to avoid cloning State
-    let row: Option<(String,)> =
-        sqlx::query_as("SELECT password_hash FROM admin_config WHERE id=1")
+    let row: Option<(String, i64)> =
+        sqlx::query_as("SELECT password_hash, password_is_custom FROM admin_config WHERE id=1")
             .fetch_optional(&state.db)
             .await
             .map_err(|e| e.to_string())?;
 
+    // First-time setup (seeded default, never customized): no current
+    // password is required — the login gate already shows First Time Logon.
     let verified = match row {
-        Some((hash_str,)) => verify(&current_password, &hash_str).map_err(|e| e.to_string())?,
+        Some((_, 0)) => true,
+        Some((hash_str, _)) => verify(&current_password, &hash_str).map_err(|e| e.to_string())?,
         None => false,
     };
 

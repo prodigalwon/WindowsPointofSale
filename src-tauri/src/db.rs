@@ -211,10 +211,23 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     .execute(pool)
     .await?;
 
-    // Seed a default admin password of 'admin' if not set
+    // Seed a default admin password of 'admin' if not set.
+    // (bcrypt of "admin" — the hash inherited from the original project was a
+    // placeholder that matched no password at all.)
     sqlx::query(
         "INSERT OR IGNORE INTO admin_config (id, password_hash)
-         VALUES (1, '$2b$12$LQv3c1yqBWVHxkd0LHAkCOYz6TtxMQJqhN8/LewKyNiAYMxRawAey')"
+         VALUES (1, '$2b$12$Q.DDkeun3hfEqwQiFgfhIu180FZNWSiJMkodkmWXcdVDy.g./rYa.')"
+    )
+    .execute(pool)
+    .await?;
+
+    // Repair installs that still carry the old bogus seed: as long as the
+    // user has never set their own password, refresh the hash so 'admin'
+    // genuinely works. Never touches a customized password.
+    sqlx::query(
+        "UPDATE admin_config
+         SET password_hash = '$2b$12$Q.DDkeun3hfEqwQiFgfhIu180FZNWSiJMkodkmWXcdVDy.g./rYa.'
+         WHERE id = 1 AND password_is_custom = 0"
     )
     .execute(pool)
     .await?;
