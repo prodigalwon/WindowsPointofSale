@@ -7,22 +7,25 @@ const MERGE_FIELDS = [
   { key: "upc",         label: "UPC",         price: false },
   { key: "sku",         label: "SKU",         price: false },
   { key: "brand",       label: "Brand",       price: false },
-  { key: "flavor",      label: "Flavor",      price: false },
-  { key: "weight",      label: "Weight",      price: false },
-  { key: "format",      label: "Format",      price: false },
   { key: "category",    label: "Category",    price: false },
-  { key: "base_unit",   label: "Base Unit",   price: false },
+  { key: "product_type", label: "Type",       price: false },
+  { key: "gender",      label: "Gender",      price: false },
+  { key: "size",        label: "Size",        price: false },
+  { key: "color",       label: "Color",       price: false },
+  { key: "material",    label: "Material",    price: false },
+  { key: "style",       label: "Style #",     price: false },
+  { key: "channel",     label: "Channel",     price: false },
+  { key: "catalogs",    label: "Catalogs",    price: false },
   { key: "sale_price",  label: "Sale Price",  price: true  },
   { key: "description", label: "Description", price: false },
   { key: "keywords",    label: "Keywords",    price: false },
-  { key: "ingredients", label: "Ingredients", price: false },
 ];
 
 function fmt(field, product) {
   const v = product[field.key];
   if (v == null || v === "") return <span className="text-slate-600 italic">—</span>;
   if (field.price) return `$${Number(v).toFixed(2)}`;
-  if (field.key === "format") return String(v).replace(/_/g, " ");
+  if (field.key === "category") return String(v).replace(/_/g, " ");
   return String(v);
 }
 
@@ -57,22 +60,24 @@ function MergePanel({ products, onMerged, onCancel }) {
         sku:         src("sku").sku         ?? null,
         upc:         src("upc").upc         ?? null,
         brand:       src("brand").brand     ?? null,
-        flavor:      src("flavor").flavor   ?? null,
-        weight:      src("weight").weight   ?? null,
-        format:      src("format").format   ?? null,
         category:    src("category").category     ?? null,
-        base_unit:   src("base_unit").base_unit   ?? null,
+        product_type: src("product_type").product_type ?? null,
+        gender:      src("gender").gender   ?? null,
+        size:        src("size").size       ?? null,
+        color:       src("color").color     ?? null,
+        material:    src("material").material     ?? null,
+        style:       src("style").style     ?? null,
+        channel:     src("channel").channel ?? null,
+        catalogs:    src("catalogs").catalogs     ?? null,
         description: src("description").description ?? null,
         keywords:    src("keywords").keywords     ?? null,
         thumbnail:   products[0]?.thumbnail ?? null,
         active:      1,
         sale_price:  Number(src("sale_price").sale_price) || 0,
       };
-      const ingredients = src("ingredients")?.ingredients ?? null;
       await invoke("merge_products", {
         sourceIds: products.map((p) => p.id),
         product,
-        ingredients,
       });
       onMerged();
     } catch (err) {
@@ -105,7 +110,7 @@ function MergePanel({ products, onMerged, onCancel }) {
               onClick={() => selectAll(idx)}
               className="px-3 py-1.5 rounded-lg border border-slate-600 hover:border-amber-500 text-slate-300 hover:text-amber-300 text-xs font-semibold transition"
             >
-              #{p.id} — {p.name}{p.weight ? ` · ${p.weight}` : ""}
+              #{p.id} — {p.name}{p.size ? ` · ${p.size}` : ""}
             </button>
           ))}
         </div>
@@ -166,8 +171,8 @@ function MergePanel({ products, onMerged, onCancel }) {
             <p className="text-red-400 text-sm flex-1">{error}</p>
           ) : (
             <p className="text-slate-500 text-sm flex-1">
-              A new active record will be created with the selected values.
-              All {products.length} source records will be deactivated.
+              A new active record will be created with the selected values; its inventory
+              is the combined stock of all {products.length} source records, which will be deactivated.
             </p>
           )}
           <div className="flex gap-3">
@@ -330,15 +335,15 @@ export default function DuplicatesManager() {
                         <span className="text-xs text-slate-500 font-mono">#{product.id}</span>
                         <span className="font-semibold text-white">{product.name}</span>
                         {product.brand && <span className="text-slate-400 text-sm">{product.brand}</span>}
-                        {product.flavor && <span className="text-slate-400 text-sm">· {product.flavor}</span>}
-                        {product.weight && <span className="text-slate-400 text-sm">· {product.weight}</span>}
+                        {product.size && <span className="text-slate-400 text-sm">· {product.size}</span>}
+                        {product.color && <span className="text-slate-400 text-sm">· {product.color}</span>}
                       </div>
                       <div className="flex gap-4 mt-1 flex-wrap">
                         {product.sku && (
                           <span className="text-xs text-slate-500">SKU: <span className="text-slate-300">{product.sku}</span></span>
                         )}
-                        {product.format && (
-                          <span className="text-xs text-slate-500">Format: <span className="text-slate-300">{product.format.replace(/_/g, " ")}</span></span>
+                        {product.category && (
+                          <span className="text-xs text-slate-500">Category: <span className="text-slate-300">{product.category.replace(/_/g, " ")}</span></span>
                         )}
                         <span className="text-xs text-slate-500">Price: <span className="text-green-400">${product.sale_price.toFixed(2)}</span></span>
                         <span className={`text-xs ${product.active ? "text-green-500" : "text-slate-500"}`}>

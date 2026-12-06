@@ -18,6 +18,14 @@ export default function POSScreen() {
 
       {/* Main content */}
       <div className="flex flex-col items-center justify-center flex-1 gap-10 overflow-y-auto py-10">
+        {/* Store logo — drop the file at public/logo.png; hidden if missing */}
+        <img
+          src="/logo.png"
+          alt="Oahu Golf"
+          className="max-h-40 w-auto bg-white rounded-2xl px-6 py-3"
+          onError={(e) => { e.currentTarget.style.display = "none"; }}
+        />
+
         {/* Ready to scan indicator */}
         <div className="flex flex-col items-center gap-4">
           <div className="w-24 h-24 rounded-full bg-green-500/20 border-4 border-green-500 flex items-center justify-center animate-pulse">
@@ -44,17 +52,6 @@ export default function POSScreen() {
                 d="M21 21l-4.35-4.35M17 11A6 6 0 1 1 5 11a6 6 0 0 1 12 0z" />
             </svg>
             <span className="text-lg font-semibold text-slate-200">Price Lookup</span>
-          </button>
-
-          <button
-            onClick={() => navigate("/ingredient-search")}
-            className="flex flex-col items-center gap-3 px-10 py-8 bg-slate-700 hover:bg-slate-600 border border-slate-600 hover:border-teal-400 rounded-2xl transition group"
-          >
-            <svg className="w-10 h-10 text-teal-400 group-hover:scale-110 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
-            </svg>
-            <span className="text-lg font-semibold text-slate-200">Ingredient Search</span>
           </button>
 
           <button

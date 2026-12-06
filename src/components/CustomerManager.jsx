@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 const EMPTY_FORM = { nickname: "", full_name: "", phone: "", email: "" };
-const EMPTY_EDIT_FORM = { nickname: "", full_name: "", phone: "", email: "", astro_id: "" };
+const EMPTY_EDIT_FORM = { nickname: "", full_name: "", phone: "", email: "" };
 
 // ── icons ────────────────────────────────────────────────────────────────────
 function CheckIcon() {
@@ -73,35 +73,27 @@ export default function CustomerManager() {
     if (Object.keys(errs).length > 0) { setCreateErrors(errs); return; }
     setCreateErrors({});
 
-    const nameParts = form.full_name.trim().split(/\s+/).filter(Boolean);
-    const firstName = nameParts[0] || form.nickname.trim();
-    const lastName  = nameParts.slice(1).join(" ") || null;
-
-    // Step 1 — duplicate check
-    setCreateStatus("checking");
-    try {
-      const match = await invoke("astro_search_customer_by_name", {
-        firstName,
-        lastName,
-      });
-      if (match) {
-        setExistingMatch(match);
-        setCreateStatus("exists");
-        return;
-      }
-    } catch (_) {
-      // Astro not configured or unavailable — proceed without check
+    // Step 1 — duplicate check against the local customer list
+    const nickname = form.nickname.trim();
+    const match = customers.find(
+      (c) => c.nickname.toLowerCase() === nickname.toLowerCase()
+    );
+    if (match) {
+      setExistingMatch(match);
+      setCreateStatus("exists");
+      return;
     }
 
     // Step 2 — create
     setCreateStatus("submitting");
     try {
-      await invoke("astro_add_customer", {
-        nickname:  form.nickname.trim(),
-        firstName,
-        lastName:  lastName ?? "",
-        email:     form.email.trim()  || null,
-        phone:     form.phone.trim()  || null,
+      await invoke("create_customer", {
+        customer: {
+          nickname,
+          full_name: form.full_name.trim() || null,
+          phone:     form.phone.trim()     || null,
+          email:     form.email.trim()     || null,
+        },
       });
       setCreateStatus("success");
       setForm(EMPTY_FORM);
@@ -129,7 +121,6 @@ export default function CustomerManager() {
           full_name: editForm.full_name.trim() || null,
           phone:     editForm.phone.trim()     || null,
           email:     editForm.email.trim()     || null,
-          astro_id:  editForm.astro_id.trim()  || null,
         },
       });
       setEditMsg("Customer updated.");
@@ -148,7 +139,6 @@ export default function CustomerManager() {
       full_name: c.full_name  ?? "",
       phone:     c.phone      ?? "",
       email:     c.email      ?? "",
-      astro_id:  c.astro_id   ?? "",
     });
     setEditErrors({});
     setEditMsg(null);
@@ -232,8 +222,8 @@ export default function CustomerManager() {
             <p className="text-lg font-semibold">{selectedCustomer.phone ?? "—"}</p>
           </div>
           <div className="bg-slate-800 rounded-xl p-5 text-center">
-            <p className="text-slate-400 text-sm">Astro ID</p>
-            <p className="text-lg font-semibold font-mono">{selectedCustomer.astro_id ?? "—"}</p>
+            <p className="text-slate-400 text-sm">Email</p>
+            <p className="text-lg font-semibold">{selectedCustomer.email ?? "—"}</p>
           </div>
         </div>
 
@@ -279,7 +269,6 @@ export default function CustomerManager() {
             {editField("Full Name", "full_name")}
             {editField("Phone", "phone", "tel")}
             {editField("Email", "email", "email")}
-            {editField("Astro Loyalty ID", "astro_id")}
 
             {editMsg && (
               <div className={`col-span-2 text-sm text-center ${editMsg.startsWith("Error") ? "text-red-400" : "text-green-400"}`}>
@@ -329,8 +318,8 @@ export default function CustomerManager() {
               <p className="text-amber-300 text-xl font-semibold">Customer already exists.</p>
               {existingMatch && (
                 <p className="text-slate-400 text-sm">
-                  {[existingMatch.first_name, existingMatch.last_name].filter(Boolean).join(" ")}
-                  {existingMatch.astro_customer_id ? ` · Astro ID ${existingMatch.astro_customer_id}` : ""}
+                  {existingMatch.nickname}
+                  {existingMatch.full_name ? ` · ${existingMatch.full_name}` : ""}
                 </p>
               )}
               <button

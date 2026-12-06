@@ -32,8 +32,8 @@ export default function NoUpcModal({ onSelect, onCancel }) {
     return (
       p.name.toLowerCase().includes(q) ||
       (p.brand  ?? "").toLowerCase().includes(q) ||
-      (p.flavor ?? "").toLowerCase().includes(q) ||
-      (p.format ?? "").toLowerCase().includes(q) ||
+      (p.size   ?? "").toLowerCase().includes(q) ||
+      (p.color  ?? "").toLowerCase().includes(q) ||
       (p.category ?? "").toLowerCase().includes(q)
     );
   });
@@ -53,7 +53,7 @@ export default function NoUpcModal({ onSelect, onCancel }) {
             type="text"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            placeholder="Filter by name, brand, format…"
+            placeholder="Filter by name, brand, size, color…"
             className="mt-3 w-full bg-slate-700 border border-slate-600 focus:border-amber-500 rounded-xl px-4 py-2.5 text-white outline-none text-sm"
           />
         </div>
@@ -81,7 +81,7 @@ export default function NoUpcModal({ onSelect, onCancel }) {
               <div className="flex-1 min-w-0">
                 <p className="font-semibold text-white truncate">{p.name}</p>
                 <p className="text-slate-400 text-xs mt-0.5">
-                  {[p.brand, p.flavor, p.weight, p.format?.replace(/_/g, " ")]
+                  {[p.brand, p.category?.replace(/_/g, " "), p.size, p.color]
                     .filter(Boolean)
                     .join(" · ")}
                 </p>

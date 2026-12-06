@@ -7,11 +7,12 @@ import ImportManager from "../components/ImportManager";
 import HousekeepingManager from "../components/HousekeepingManager";
 import AnalyticsManager from "../components/AnalyticsManager";
 import CustomerAnalyticsManager from "../components/CustomerAnalyticsManager";
+import PromoOptimizer from "../components/PromoOptimizer";
+import SyncManager from "../components/SyncManager";
 import TransactionsManager from "../components/TransactionsManager";
 import DuplicatesManager from "../components/DuplicatesManager";
-import AstroAdminPanel from "../components/AstroAdminPanel";
 
-const TABS = ["Products", "Customers", "Transactions", "Import", "Duplicates", "Housekeeping", "Analytics", "Astro", "Database", "Change Password"];
+const TABS = ["Products", "Customers", "Transactions", "Import", "Sync", "Duplicates", "Housekeeping", "Analytics", "Settings", "Database", "Change Password"];
 
 export default function AdminScreen() {
   const navigate = useNavigate();
@@ -140,10 +141,11 @@ export default function AdminScreen() {
         {activeTab === "Customers" && <CustomerManager />}
         {activeTab === "Transactions" && <TransactionsManager />}
         {activeTab === "Import" && <ImportManager />}
+        {activeTab === "Sync" && <SyncManager />}
         {activeTab === "Duplicates" && <DuplicatesManager />}
         {activeTab === "Housekeeping" && <HousekeepingManager />}
         {activeTab === "Analytics" && <AnalyticsPanel />}
-        {activeTab === "Astro" && <AstroAdminPanel />}
+        {activeTab === "Settings" && <StoreSettings />}
         {activeTab === "Database" && <DatabaseTools />}
         {activeTab === "Change Password" && <ChangePassword />}
       </div>
@@ -176,10 +178,108 @@ function AnalyticsPanel() {
         >
           Customer Analytics
         </button>
+        <button
+          onClick={() => setSubTab("promo")}
+          className={`px-5 py-2 rounded-t-lg text-sm font-semibold transition border-b-2 ${
+            subTab === "promo"
+              ? "border-amber-400 text-amber-400 bg-slate-800/60"
+              : "border-transparent text-slate-400 hover:text-white"
+          }`}
+        >
+          Promo Optimizer
+        </button>
       </div>
       <div className="flex-1 overflow-y-auto">
         {subTab === "sales"     && <AnalyticsManager />}
         {subTab === "customers" && <CustomerAnalyticsManager />}
+        {subTab === "promo"     && <PromoOptimizer />}
+      </div>
+    </div>
+  );
+}
+
+function StoreSettings() {
+  const [taxRate, setTaxRate] = useState("");
+  const [savedRate, setSavedRate] = useState(null);
+  const [msg, setMsg] = useState(null);
+  const [error, setError] = useState(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    invoke("get_sales_tax_rate")
+      .then((rate) => {
+        setSavedRate(rate);
+        setTaxRate(String(rate));
+      })
+      .catch(() => {});
+  }, []);
+
+  async function handleSave(e) {
+    e.preventDefault();
+    setMsg(null);
+    setError(null);
+    const rate = parseFloat(taxRate);
+    if (isNaN(rate) || rate < 0 || rate > 100) {
+      setError("Tax rate must be a number between 0 and 100.");
+      return;
+    }
+    setSaving(true);
+    try {
+      await invoke("set_sales_tax_rate", { rate });
+      setSavedRate(rate);
+      setMsg("Sales tax rate saved. New sales will use the updated rate.");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="p-8">
+      <div className="bg-slate-800 rounded-2xl p-8 max-w-xl space-y-6">
+        <div>
+          <h3 className="text-lg font-bold text-amber-400">Store Settings</h3>
+          <p className="text-slate-400 text-sm mt-1">
+            Store-wide configuration applied at checkout.
+          </p>
+        </div>
+
+        <form onSubmit={handleSave} className="border border-slate-700 rounded-xl p-5 space-y-4">
+          <div>
+            <p className="font-semibold text-slate-200">Sales Tax Rate</p>
+            <p className="text-slate-400 text-sm mt-1">
+              Percentage applied to the cart subtotal on every sale.
+              Update this whenever the local rate changes.
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <input
+              type="text"
+              inputMode="decimal"
+              value={taxRate}
+              onChange={(e) => setTaxRate(e.target.value)}
+              placeholder="e.g. 4.712"
+              className="w-36 bg-slate-700 border border-slate-600 focus:border-amber-500 rounded-xl px-4 py-3 text-white outline-none text-lg text-right"
+            />
+            <span className="text-slate-300 text-lg font-semibold">%</span>
+            <button
+              type="submit"
+              disabled={saving}
+              className="ml-auto px-6 py-3 bg-amber-600 hover:bg-amber-500 disabled:opacity-50 rounded-xl font-semibold transition"
+            >
+              {saving ? "Saving..." : "Save"}
+            </button>
+          </div>
+          {savedRate !== null && (
+            <p className="text-slate-500 text-xs">
+              Current rate in effect: <span className="text-slate-300 font-semibold">{savedRate}%</span>
+              {savedRate === 0 && " — no tax is being added at checkout."}
+            </p>
+          )}
+          {msg && <p className="text-green-400 text-sm">✓ {msg}</p>}
+          {error && <p className="text-red-400 text-sm">{error}</p>}
+        </form>
       </div>
     </div>
   );

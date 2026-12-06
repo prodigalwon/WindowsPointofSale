@@ -48,14 +48,16 @@ function ComboBox({ value, onChange, options, placeholder, hasError }) {
   );
 }
 
-const FORMATS = ["canned", "kibble", "freeze_dried", "frozen", "broth", "treat", "leashes_collars", "bottle", "toy", "dehydrated", "topper", "other"];
-const CATEGORIES = ["food", "treat", "sundry"];
-const BASE_UNITS = ["pounds", "fl_oz", "oz", "each"];
+const CATEGORIES = ["polos", "t_shirts", "outerwear", "bottoms", "dresses_skirts", "headwear", "footwear", "gloves", "belts", "accessories", "other"];
+const GENDERS = ["mens", "womens", "unisex", "youth"];
+const COMMON_SIZES = ["XS", "S", "M", "L", "XL", "XXL", "XXXL", "OSFA"];
+const COMMON_TYPES = ["polo", "shirt", "hat", "shorts", "pants", "skirt", "jacket", "shoes", "glove", "belt", "accessory"];
 
 const EMPTY_FORM = {
-  sku: "", upc: "", name: "", description: "", brand: "", flavor: "",
-  weight: "", format: "", category: "", base_unit: "", keywords: "", thumbnail: "", active: 1, sale_price: "",
-  ingredients: "",
+  sku: "", upc: "", name: "", description: "", brand: "", category: "",
+  product_type: "", gender: "", size: "", color: "", material: "", style: "",
+  channel: "", catalogs: "", inventory: "0",
+  keywords: "", thumbnail: "", active: 1, sale_price: "",
 };
 
 /// Resolve a thumbnail value to a renderable src URL.
@@ -158,10 +160,12 @@ export default function ProductManager() {
     if (!form.name.trim()) e.name = "Name is required.";
     if (form.sale_price === "" || isNaN(parseFloat(form.sale_price)))
       e.sale_price = "Sale price must be a number.";
-    if (form.upc && isNaN(parseInt(form.upc)))
-      e.upc = "UPC must be an integer.";
-    if (form.sku && isNaN(parseInt(form.sku)))
-      e.sku = "SKU must be an integer.";
+    if (form.upc && !/^[A-Za-z0-9-]+$/.test(form.upc.trim()))
+      e.upc = "UPC/PLU may only contain letters, numbers, and dashes.";
+    if (form.sku && !/^[A-Za-z0-9-]+$/.test(form.sku.trim()))
+      e.sku = "SKU may only contain letters, numbers, and dashes.";
+    if (form.inventory !== "" && !/^-?\d+$/.test(String(form.inventory).trim()))
+      e.inventory = "Inventory must be a whole number.";
     return e;
   }
 
@@ -173,16 +177,21 @@ export default function ProductManager() {
     setErrors({});
 
     const payload = {
-      sku: form.sku ? String(parseInt(form.sku)) : null,
-      upc: form.upc ? String(parseInt(form.upc)) : null,
+      sku: form.sku.trim() || null,
+      upc: form.upc.trim() || null,
       name: form.name.trim(),
       description: form.description.trim() || null,
       brand: form.brand.trim() || null,
-      flavor: form.flavor.trim() || null,
-      weight: form.weight.trim() || null,
-      format: form.format || null,
       category: form.category || null,
-      base_unit: form.base_unit || null,
+      product_type: form.product_type.trim() || null,
+      gender: form.gender || null,
+      size: form.size.trim() || null,
+      color: form.color.trim() || null,
+      material: form.material.trim() || null,
+      style: form.style.trim() || null,
+      channel: form.channel.trim() || null,
+      catalogs: form.catalogs.trim() || null,
+      inventory: parseInt(form.inventory) || 0,
       keywords: form.keywords.trim() || null,
       thumbnail: form.thumbnail || null,
       active: form.active,
@@ -199,12 +208,6 @@ export default function ProductManager() {
         productId = await invoke("create_product", { product: payload });
         setMsg("Product created.");
       }
-      if (form.ingredients.trim()) {
-        await invoke("set_product_ingredients", {
-          productId,
-          ingredients: form.ingredients.trim(),
-        });
-      }
       setForm(EMPTY_FORM);
       setEditingId(null);
       setCopyingFrom(null);
@@ -219,26 +222,26 @@ export default function ProductManager() {
     setEditingId(p.id);
     setErrors({});
     setMsg(null);
-    let ingredients = "";
-    try {
-      ingredients = (await invoke("get_product_ingredients", { productId: p.id })) ?? "";
-    } catch (_) {}
     setForm({
       sku: p.sku ?? "",
       upc: p.upc ?? "",
       name: p.name,
       description: p.description ?? "",
       brand: p.brand ?? "",
-      flavor: p.flavor ?? "",
-      weight: p.weight ?? "",
-      format: p.format ?? "",
       category: p.category ?? "",
-      base_unit: p.base_unit ?? "",
+      product_type: p.product_type ?? "",
+      gender: p.gender ?? "",
+      size: p.size ?? "",
+      color: p.color ?? "",
+      material: p.material ?? "",
+      style: p.style ?? "",
+      channel: p.channel ?? "",
+      catalogs: p.catalogs ?? "",
+      inventory: String(p.inventory ?? 0),
       keywords: p.keywords ?? "",
       thumbnail: p.thumbnail ?? "",
       active: p.active ?? 1,
       sale_price: String(p.sale_price),
-      ingredients,
     });
     formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
@@ -249,26 +252,26 @@ export default function ProductManager() {
     setErrors({});
     setMsg(null);
     setScanStatus(null);
-    let ingredients = "";
-    try {
-      ingredients = (await invoke("get_product_ingredients", { productId: p.id })) ?? "";
-    } catch (_) {}
     setForm({
       sku: "",           // clear — must be unique
       upc: "",           // clear — user fills in the new barcode
       name: p.name,
       description: p.description ?? "",
       brand: p.brand ?? "",
-      flavor: p.flavor ?? "",
-      weight: p.weight ?? "",
-      format: p.format ?? "",
       category: p.category ?? "",
-      base_unit: p.base_unit ?? "",
+      product_type: p.product_type ?? "",
+      gender: p.gender ?? "",
+      size: p.size ?? "",
+      color: p.color ?? "",
+      material: p.material ?? "",
+      style: p.style ?? "",
+      channel: p.channel ?? "",
+      catalogs: p.catalogs ?? "",
+      inventory: "0", // new variant starts with its own stock count
       keywords: p.keywords ?? "",
       thumbnail: p.thumbnail ?? "",
       active: p.active ?? 1,
       sale_price: String(p.sale_price),
-      ingredients,
     });
     formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
@@ -321,10 +324,13 @@ export default function ProductManager() {
     return (
       (p.name ?? "").toLowerCase().includes(q) ||
       (p.brand ?? "").toLowerCase().includes(q) ||
-      (p.flavor ?? "").toLowerCase().includes(q) ||
-      (p.weight ?? "").toLowerCase().includes(q) ||
-      (p.format ?? "").toLowerCase().includes(q) ||
       (p.category ?? "").toLowerCase().includes(q) ||
+      (p.product_type ?? "").toLowerCase().includes(q) ||
+      (p.gender ?? "").toLowerCase().includes(q) ||
+      (p.size ?? "").toLowerCase().includes(q) ||
+      (p.color ?? "").toLowerCase().includes(q) ||
+      (p.material ?? "").toLowerCase().includes(q) ||
+      (p.style ?? "").toLowerCase().includes(q) ||
       (p.description ?? "").toLowerCase().includes(q) ||
       (p.keywords ?? "").toLowerCase().includes(q) ||
       (p.sku ?? "").toLowerCase().includes(q) ||
@@ -413,50 +419,6 @@ export default function ProductManager() {
           </div>
 
           <div className="flex flex-col gap-1">
-            <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Flavor</label>
-            <ComboBox
-              value={form.flavor}
-              onChange={(v) => setForm((f) => ({ ...f, flavor: v }))}
-              options={distinct("flavor")}
-              placeholder="Type or select…"
-            />
-          </div>
-
-          <div className="flex flex-col gap-1">
-            <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Weight</label>
-            <ComboBox
-              value={form.weight}
-              onChange={(v) => setForm((f) => ({ ...f, weight: v }))}
-              options={distinct("weight")}
-              placeholder="e.g. 12, 5.5…"
-            />
-          </div>
-
-          <div className="flex flex-col gap-1">
-            <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Base Unit</label>
-            <select
-              value={form.base_unit}
-              onChange={(e) => setForm((f) => ({ ...f, base_unit: e.target.value }))}
-              className="bg-slate-700 border border-slate-600 focus:border-amber-500 rounded-lg px-3 py-2 text-white outline-none text-sm"
-            >
-              <option value="">— Select —</option>
-              {BASE_UNITS.map((u) => <option key={u} value={u}>{u.replace(/_/g, " ")}</option>)}
-            </select>
-          </div>
-
-          <div className="flex flex-col gap-1">
-            <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Format</label>
-            <select
-              value={form.format}
-              onChange={(e) => setForm((f) => ({ ...f, format: e.target.value }))}
-              className="bg-slate-700 border border-slate-600 focus:border-amber-500 rounded-lg px-3 py-2 text-white outline-none text-sm"
-            >
-              <option value="">— Select —</option>
-              {FORMATS.map((f) => <option key={f} value={f}>{f.replace(/_/g, " ")}</option>)}
-            </select>
-          </div>
-
-          <div className="flex flex-col gap-1">
             <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Category</label>
             <select
               value={form.category}
@@ -464,8 +426,92 @@ export default function ProductManager() {
               className="bg-slate-700 border border-slate-600 focus:border-amber-500 rounded-lg px-3 py-2 text-white outline-none text-sm"
             >
               <option value="">— Select —</option>
-              {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+              {CATEGORIES.map((c) => <option key={c} value={c}>{c.replace(/_/g, " ")}</option>)}
             </select>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Product Type</label>
+            <ComboBox
+              value={form.product_type}
+              onChange={(v) => setForm((f) => ({ ...f, product_type: v }))}
+              options={[...new Set([...COMMON_TYPES, ...distinct("product_type")])]}
+              placeholder="e.g. polo, hat, shirt…"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Gender / Sex</label>
+            <select
+              value={form.gender}
+              onChange={(e) => setForm((f) => ({ ...f, gender: e.target.value }))}
+              className="bg-slate-700 border border-slate-600 focus:border-amber-500 rounded-lg px-3 py-2 text-white outline-none text-sm"
+            >
+              <option value="">— Select —</option>
+              {GENDERS.map((g) => <option key={g} value={g}>{g}</option>)}
+            </select>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Size</label>
+            <ComboBox
+              value={form.size}
+              onChange={(v) => setForm((f) => ({ ...f, size: v }))}
+              options={[...new Set([...COMMON_SIZES, ...distinct("size")])]}
+              placeholder="e.g. M, XL, 10.5, 34x32…"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Color</label>
+            <ComboBox
+              value={form.color}
+              onChange={(v) => setForm((f) => ({ ...f, color: v }))}
+              options={distinct("color")}
+              placeholder="e.g. Navy, White/Hibiscus…"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Material</label>
+            <ComboBox
+              value={form.material}
+              onChange={(v) => setForm((f) => ({ ...f, material: v }))}
+              options={distinct("material")}
+              placeholder="e.g. Cotton, Poly blend…"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Style #</label>
+            <ComboBox
+              value={form.style}
+              onChange={(v) => setForm((f) => ({ ...f, style: v }))}
+              options={distinct("style")}
+              placeholder="Manufacturer style name / number…"
+            />
+          </div>
+
+          {field("Inventory (on hand)", "inventory")}
+
+          <div className="flex flex-col gap-1">
+            <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Channel</label>
+            <ComboBox
+              value={form.channel}
+              onChange={(v) => setForm((f) => ({ ...f, channel: v }))}
+              options={distinct("channel")}
+              placeholder="e.g. POS, Online Store…"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Catalogs</label>
+            <ComboBox
+              value={form.catalogs}
+              onChange={(v) => setForm((f) => ({ ...f, catalogs: v }))}
+              options={distinct("catalogs")}
+              placeholder="Shopify catalog(s)…"
+            />
           </div>
 
           {/* Active / Inactive toggle */}
@@ -502,37 +548,8 @@ export default function ProductManager() {
             {errors.upc && <p className="text-red-400 text-xs">{errors.upc}</p>}
           </div>
 
-          {field("SKU (integer)", "sku")}
+          {field("SKU", "sku")}
           {field("Sale Price ($)", "sale_price", "text", true)}
-
-          {/* Cost per oz — read-only, auto-calculated */}
-          {(() => {
-            const price = parseFloat(form.sale_price);
-            if (!form.base_unit || isNaN(price)) return null;
-            let label, value;
-            if (form.base_unit === "each") {
-              label = "Cost per Unit (auto)";
-              value = `$${price.toFixed(4)}`;
-            } else if (form.base_unit === "fl_oz") {
-              const w = parseFloat(form.weight);
-              label = "Cost per fl oz (auto)";
-              value = (!isNaN(w) && w > 0) ? `$${(price / w).toFixed(4)}` : "— enter weight above";
-            } else {
-              // "oz" or "pounds" — always show cost per oz
-              const w = parseFloat(form.weight);
-              const oz = form.base_unit === "pounds" ? w * 16 : w;
-              label = "Cost per oz (auto)";
-              value = (!isNaN(oz) && oz > 0) ? `$${(price / oz).toFixed(4)}` : "— enter weight above";
-            }
-            return (
-              <div className="flex flex-col gap-1">
-                <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">{label}</label>
-                <div className="bg-slate-700/50 border border-slate-600 rounded-lg px-3 py-2 text-slate-300 text-sm font-mono">
-                  {value}
-                </div>
-              </div>
-            );
-          })()}
 
           {/* Thumbnail */}
           <div className="col-span-2 flex flex-col gap-2">
@@ -583,22 +600,8 @@ export default function ProductManager() {
               value={form.keywords}
               onChange={(e) => setForm((f) => ({ ...f, keywords: e.target.value }))}
               rows={2}
-              placeholder="e.g. grain-free, salmon, senior, joint health"
+              placeholder="e.g. moisture-wicking, UPF 50, quarter-zip, tour fit"
               className="bg-slate-700 border border-slate-600 focus:border-amber-500 rounded-lg px-3 py-2 text-white outline-none text-sm resize-none"
-            />
-          </div>
-
-          <div className="col-span-2 flex flex-col gap-1">
-            <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">
-              Ingredients
-              <span className="text-slate-500 normal-case font-normal ml-2">— comma-separated, used for ingredient search</span>
-            </label>
-            <textarea
-              value={form.ingredients}
-              onChange={(e) => setForm((f) => ({ ...f, ingredients: e.target.value }))}
-              rows={3}
-              placeholder="e.g. Chicken, Chicken Broth, Chicken Liver, Brown Rice, Carrots"
-              className="bg-slate-700 border border-teal-800 focus:border-teal-500 rounded-lg px-3 py-2 text-white outline-none text-sm resize-none"
             />
           </div>
 
@@ -654,8 +657,14 @@ export default function ProductManager() {
                 </div>
                 <p className="text-slate-400 text-xs">
                   {p.brand && `${p.brand} · `}
-                  {p.format && `${p.format.replace(/_/g, " ")} · `}
+                  {(p.product_type || p.category) && `${(p.product_type || p.category).replace(/_/g, " ")} · `}
+                  {p.size && `${p.size} · `}
+                  {p.color && `${p.color} · `}
                   {p.upc ? `UPC: ${p.upc}` : "no UPC"}
+                  {" · "}
+                  <span className={p.inventory > 0 ? "text-slate-400" : "text-red-400"}>
+                    {p.inventory ?? 0} in stock
+                  </span>
                 </p>
               </div>
               <p className={`font-bold mr-6 ${p.active ? "text-green-400" : "text-slate-500"}`}>${p.sale_price.toFixed(2)}</p>

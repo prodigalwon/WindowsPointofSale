@@ -107,7 +107,7 @@ export default function HousekeepingManager() {
     return (
       r.name.toLowerCase().includes(q) ||
       (r.brand ?? "").toLowerCase().includes(q) ||
-      (r.format ?? "").toLowerCase().includes(q) ||
+      (r.category ?? "").toLowerCase().includes(q) ||
       (r.sku ?? "").toLowerCase().includes(q) ||
       (r.upc ?? "").includes(search)
     );
@@ -209,7 +209,7 @@ export default function HousekeepingManager() {
                         <p className="font-semibold text-white truncate">{r.name}</p>
                       </div>
                       <p className="text-slate-500 text-xs mt-0.5">
-                        {[r.brand, r.format?.replace(/_/g, " "), r.weight]
+                        {[r.brand, r.category?.replace(/_/g, " "), r.size, r.color]
                           .filter(Boolean)
                           .join(" · ")}
                       </p>

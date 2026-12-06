@@ -71,7 +71,7 @@ function buildChartData(productDataMap, products, activeSeries, allTime, num, un
     for (const key of activeSeries) {
       series.push({
         productId:   p.id,
-        productName: p.name + (p.flavor ? ` (${p.flavor})` : "") + (p.weight ? ` ${p.weight}` : ""),
+        productName: p.name + (p.color ? ` (${p.color})` : "") + (p.size ? ` ${p.size}` : ""),
         key,
         colorIdx:    colorIdx++,
         values:      labels.map((l) => m.get(l)?.[key] ?? 0),
@@ -411,7 +411,7 @@ export default function AnalyticsManager() {
                   <div>
                     <p className="text-sm font-semibold text-white">{p.name}</p>
                     <p className="text-xs text-slate-400">
-                      {[p.brand, p.format?.replace(/_/g, " ")].filter(Boolean).join(" · ")}
+                      {[p.brand, p.category?.replace(/_/g, " ")].filter(Boolean).join(" · ")}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -438,7 +438,7 @@ export default function AnalyticsManager() {
               >
                 <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: color }} />
                 <span className="truncate max-w-48">
-                  {p.name}{p.flavor ? ` · ${p.flavor}` : ""}{p.weight ? ` ${p.weight}` : ""}
+                  {p.name}{p.color ? ` · ${p.color}` : ""}{p.size ? ` ${p.size}` : ""}
                 </span>
                 <button
                   onClick={() => removeProduct(p.id)}
@@ -592,7 +592,7 @@ export default function AnalyticsManager() {
             return (
               <div key={p.id} className="space-y-2">
                 <p className="text-sm font-semibold" style={{ color }}>
-                  {p.name}{p.flavor ? ` · ${p.flavor}` : ""}{p.weight ? ` ${p.weight}` : ""}
+                  {p.name}{p.color ? ` · ${p.color}` : ""}{p.size ? ` ${p.size}` : ""}
                   <span className="text-slate-500 font-normal ml-2">({rows.length} purchase{rows.length !== 1 ? "s" : ""})</span>
                 </p>
                 {rows.length === 0 ? (

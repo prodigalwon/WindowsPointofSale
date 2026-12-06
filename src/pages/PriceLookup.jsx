@@ -6,25 +6,18 @@ import NoUpcModal from "../components/NoUpcModal";
 
 const COMPARE_FIELDS = [
   { key: "brand",     label: "Brand"    },
-  { key: "flavor",    label: "Flavor"   },
-  { key: "weight",    label: "Weight"   },
-  { key: "base_unit", label: "Unit",    fmt: (v) => v?.replace("_", " ") },
-  { key: "format",    label: "Format",  fmt: (v) => v?.replace(/_/g, " ") },
-  { key: "category",  label: "Category" },
+  { key: "category",  label: "Category", fmt: (v) => v?.replace(/_/g, " ") },
+  { key: "product_type", label: "Type"  },
+  { key: "gender",    label: "Gender"   },
+  { key: "size",      label: "Size"     },
+  { key: "color",     label: "Color"    },
+  { key: "material",  label: "Material" },
+  { key: "style",     label: "Style #"  },
   { key: "sku",       label: "SKU"      },
   { key: "upc",       label: "UPC"      },
+  { key: "inventory", label: "In Stock" },
   { key: "keywords",  label: "Keywords" },
 ];
-
-function pricePerUnit(p) {
-  if (!p.base_unit) return null;
-  if (p.base_unit === "each") return { cost: p.sale_price, unit: "each" };
-  const w = parseFloat(p.weight);
-  if (isNaN(w) || w <= 0) return null;
-  if (p.base_unit === "fl_oz") return { cost: p.sale_price / w, unit: "fl oz" };
-  const oz = p.base_unit === "pounds" ? w * 16 : w; // convert lbs → oz if needed
-  return { cost: p.sale_price / oz, unit: "oz" };
-}
 
 function isDiff(products, key) {
   if (products.length < 2) return false;
@@ -210,7 +203,7 @@ export default function PriceLookup() {
                     className="px-5 py-4 hover:bg-slate-700 cursor-pointer flex justify-between items-center">
                     <div>
                       <p className="font-semibold">{p.name}</p>
-                      <p className="text-slate-400 text-sm">{p.brand} {p.flavor && `· ${p.flavor}`} {p.weight && `· ${p.weight}`}</p>
+                      <p className="text-slate-400 text-sm">{p.brand} {p.size && `· ${p.size}`} {p.color && `· ${p.color}`}</p>
                     </div>
                     <p className="text-xl font-bold text-green-400">${p.sale_price.toFixed(2)}</p>
                   </li>
@@ -232,7 +225,6 @@ export default function PriceLookup() {
             {/* ── Single product view ── */}
             {!multiMode && (() => {
               const p = products[0];
-              const ppu = pricePerUnit(p);
               return (
                 <div className="flex flex-col gap-4 rounded-2xl p-6 bg-slate-800 w-full">
                   {/* Top bar */}
@@ -250,9 +242,6 @@ export default function PriceLookup() {
                   <div className="text-center py-4 rounded-xl bg-slate-700">
                     <p className="text-slate-400 text-xs mb-1">Sale Price</p>
                     <p className="text-6xl font-bold text-green-400">${p.sale_price.toFixed(2)}</p>
-                    {ppu && (
-                      <p className="text-slate-400 text-sm mt-1">${ppu.cost.toFixed(2)} / {ppu.unit}</p>
-                    )}
                   </div>
 
                   {/* Name */}
@@ -286,7 +275,6 @@ export default function PriceLookup() {
             {multiMode && (
             <div className="flex gap-4 overflow-x-auto pb-2">
               {products.map((p, idx) => {
-                const ppu = pricePerUnit(p);
                 const priceDiff = isDiff(products, "sale_price");
 
                 return (
@@ -309,11 +297,6 @@ export default function PriceLookup() {
                       <p className={`font-bold text-4xl ${priceDiff ? "text-amber-300" : "text-green-400"}`}>
                         ${p.sale_price.toFixed(2)}
                       </p>
-                      {ppu && (
-                        <p className={`text-sm mt-1 ${priceDiff ? "text-amber-400/80" : "text-slate-400"}`}>
-                          ${ppu.cost.toFixed(2)} / {ppu.unit}
-                        </p>
-                      )}
                     </div>
 
                     {/* Name */}
@@ -380,7 +363,7 @@ export default function PriceLookup() {
                         className="px-5 py-4 hover:bg-slate-700 cursor-pointer flex justify-between items-center">
                         <div>
                           <p className="font-semibold">{p.name}</p>
-                          <p className="text-slate-400 text-sm">{p.brand} {p.flavor && `· ${p.flavor}`} {p.weight && `· ${p.weight}`}</p>
+                          <p className="text-slate-400 text-sm">{p.brand} {p.size && `· ${p.size}`} {p.color && `· ${p.color}`}</p>
                         </div>
                         <p className="text-xl font-bold text-green-400">${p.sale_price.toFixed(2)}</p>
                       </li>

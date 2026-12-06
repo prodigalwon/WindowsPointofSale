@@ -5,46 +5,43 @@ import { invoke } from "@tauri-apps/api/core";
 
 const PRODUCT_FIELDS = [
   { key: "name",          label: "Product Name", required: true  },
-  { key: "brand",         label: "Brand"                         },
+  { key: "brand",         label: "Brand / Vendor"                },
   { key: "upc",           label: "UPC"                           },
   { key: "sku",           label: "SKU"                           },
-  { key: "flavor",        label: "Flavor"                        },
-  { key: "weight",        label: "Weight"                        },
-  { key: "format",        label: "Format"                        },
   { key: "category",      label: "Category"                      },
-  { key: "base_unit",     label: "Base Unit"                     },
+  { key: "product_type",  label: "Product Type"                  },
+  { key: "gender",        label: "Sex / Gender"                  },
+  { key: "size",          label: "Size"                          },
+  { key: "color",         label: "Color"                         },
+  { key: "material",      label: "Material"                      },
+  { key: "style",         label: "Style #"                       },
+  { key: "channel",       label: "Channel"                       },
+  { key: "catalogs",      label: "Catalogs"                      },
+  { key: "inventory",     label: "Inventory"                     },
+  { key: "status",        label: "Status"                        },
   { key: "description",   label: "Description"                   },
   { key: "keywords",      label: "Keywords"                      },
   { key: "sale_price",    label: "Sale Price"                    },
   { key: "cost_per_unit", label: "Cost / Unit"                   },
-  { key: "ingredients",   label: "Ingredients"                   },
 ];
 
 const PRICE_FIELDS = new Set(["sale_price", "cost_per_unit"]);
 
-// ── Format normalisation ──────────────────────────────────────────────────────
-// Maps an arbitrary string from the spreadsheet to an internal format value.
-// Rules are checked in order; the first keyword match wins.
-// If nothing matches the raw value is kept as-is (the DB no longer has a CHECK
+// ── Gender normalisation ──────────────────────────────────────────────────────
+// Maps an arbitrary string from the spreadsheet to an internal gender value.
+// If nothing matches the raw value is kept as-is (the DB has no CHECK
 // constraint so unknown values won't cause an error).
 
-const FORMAT_RULES = [
-  { keywords: ["freeze dry", "freeze-dry", "freeze_dry", "freezedry"],  value: "freeze_dried" },
-  { keywords: ["frozen"],                                                 value: "frozen"       },
-  { keywords: ["kibble"],                                                 value: "kibble"       },
-  { keywords: ["can"],                                                    value: "canned"       },
-  { keywords: ["treat"],                                                  value: "treat"        },
-  { keywords: ["broth"],                                                  value: "broth"        },
-  { keywords: ["leash", "collar"],                                        value: "leashes_collars" },
-  { keywords: ["bottle"],                                                 value: "bottle"       },
-  { keywords: ["toy"],                                                    value: "toy"          },
-  { keywords: ["dehydrat"],                                               value: "dehydrated"   },
-  { keywords: ["topper"],                                                 value: "topper"       },
+const GENDER_RULES = [
+  { keywords: ["women", "ladies", "lady", "female", "wmn", "wmns", "w's"], value: "womens" },
+  { keywords: ["unisex", "all gender"],                                    value: "unisex" },
+  { keywords: ["youth", "junior", "kids", "boys", "girls"],                value: "youth"  },
+  { keywords: ["men", "male", "m's"],                                      value: "mens"   },
 ];
 
-function normalizeFormat(raw) {
+function normalizeGender(raw) {
   const lower = raw.toLowerCase();
-  for (const rule of FORMAT_RULES) {
+  for (const rule of GENDER_RULES) {
     if (rule.keywords.some((kw) => lower.includes(kw))) return rule.value;
   }
   return raw; // pass through unrecognised values unchanged
@@ -69,21 +66,28 @@ function autoDetect(headers) {
     }
   };
 
+  // "product type" before name's bare "product", and "catalogs" before
+  // "category", so Shopify export headers map unambiguously.
+  match("product_type",  ["product type", "prod type", "item type"]);
   match("name",          ["product name", "item name", "product title", "title"]);
   match("name",          ["name", "item", "product"]);
   match("upc",           ["upc", "barcode", "ean", "gtin", "bar code"]);
-  match("sku",           ["sku", "item #", "item number", "item no", "style #"]);
+  match("sku",           ["sku", "item #", "item number", "item no"]);
   match("brand",         ["brand", "manufacturer", "vendor", "mfr", "supplier"]);
-  match("flavor",        ["flavor", "flavour", "variety", "scent"]);
-  match("weight",        ["weight", "net wt", "net weight", "size"]);
-  match("format",        ["format", "product type", "prod type", "form"]);
-  match("category",      ["category", "dept", "department", "section", "cat"]);
+  match("style",         ["style #", "style number", "style no", "style"]);
+  match("catalogs",      ["catalogs", "catalog"]);
+  match("category",      ["category", "dept", "department", "section"]);
+  match("channel",       ["channel"]);
+  match("gender",        ["gender", "sex", "mens/womens", "men/women"]);
+  match("size",          ["size", "sz"]);
+  match("color",         ["color", "colour", "colorway"]);
+  match("material",      ["material", "fabric", "composition"]);
+  match("inventory",     ["inventory", "qty", "quantity", "stock", "on hand"]);
+  match("status",        ["status"]);
   match("description",   ["description", "desc", "detail", "notes"]);
   match("sale_price",    ["retail price", "sale price", "retail", "msrp", "srp", "price"]);
   match("cost_per_unit", ["cost per unit", "unit cost", "cost price", "cost", "wholesale", "dealer"]);
   match("keywords",      ["keywords", "tags", "search terms"]);
-  match("base_unit",     ["base unit", "unit type", "unit"]);
-  match("ingredients",   ["ingredients", "ingredient list", "ingredient"]);
 
   return result;
 }
@@ -100,8 +104,11 @@ function applyMapping(rawRows, mapping) {
         if (PRICE_FIELDS.has(fieldKey)) {
           const num = parseFloat(raw.replace(/[$,\s]/g, ""));
           if (!isNaN(num)) ir[fieldKey] = num;
-        } else if (fieldKey === "format") {
-          ir[fieldKey] = normalizeFormat(raw.trim());
+        } else if (fieldKey === "inventory") {
+          const n = parseInt(raw.replace(/,/g, ""), 10);
+          if (!isNaN(n)) ir[fieldKey] = n;
+        } else if (fieldKey === "gender") {
+          ir[fieldKey] = normalizeGender(raw.trim());
         } else if (fieldKey === "upc") {
           ir[fieldKey] = raw.replace(/\D/g, ""); // digits only
         } else {
@@ -125,8 +132,11 @@ function applyMappingCorrect(rawRows, mapping) {
         if (PRICE_FIELDS.has(fieldKey)) {
           const num = parseFloat(raw.replace(/[$,\s]/g, ""));
           if (!isNaN(num)) ir[fieldKey] = num;
-        } else if (fieldKey === "format") {
-          ir[fieldKey] = normalizeFormat(raw.trim());
+        } else if (fieldKey === "inventory") {
+          const n = parseInt(raw.replace(/,/g, ""), 10);
+          if (!isNaN(n)) ir[fieldKey] = n;
+        } else if (fieldKey === "gender") {
+          ir[fieldKey] = normalizeGender(raw.trim());
         } else if (fieldKey === "upc") {
           ir[fieldKey] = raw.replace(/\D/g, ""); // digits only
         } else {
