@@ -25,27 +25,44 @@ pub struct SyncStatus {
     pub provider: String,
     pub store_domain: Option<String>,
     pub configured: bool,
+    /// "token" (static access token) or "client" (client ID + secret)
+    pub auth_mode: Option<String>,
     pub available_providers: Vec<String>,
+}
+
+fn has(v: &Option<String>) -> bool {
+    v.as_deref().map_or(false, |s| !s.trim().is_empty())
 }
 
 #[tauri::command]
 pub async fn get_sync_status(state: State<'_, AppState>) -> Result<SyncStatus, String> {
-    let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT provider, store_domain, access_token FROM sync_config WHERE id = 1",
-    )
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| e.to_string())?;
+    let row: Option<(String, Option<String>, Option<String>, Option<String>, Option<String>)> =
+        sqlx::query_as(
+            "SELECT provider, store_domain, access_token, client_id, client_secret
+             FROM sync_config WHERE id = 1",
+        )
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| e.to_string())?;
 
-    let (provider, store_domain, token) = match row {
+    let (provider, store_domain, token, client_id, client_secret) = match row {
         Some(r) => r,
-        None => ("shopify".to_string(), None, None),
+        None => ("shopify".to_string(), None, None, None, None),
+    };
+
+    let auth_mode = if has(&client_id) && has(&client_secret) {
+        Some("client".to_string())
+    } else if has(&token) {
+        Some("token".to_string())
+    } else {
+        None
     };
 
     Ok(SyncStatus {
         provider,
         store_domain,
-        configured: token.map_or(false, |t| !t.trim().is_empty()),
+        configured: auth_mode.is_some(),
+        auth_mode,
         available_providers: PROVIDERS.iter().map(|s| s.to_string()).collect(),
     })
 }
@@ -71,6 +88,8 @@ pub async fn save_sync_config(
     provider: String,
     store_domain: String,
     access_token: String,
+    client_id: String,
+    client_secret: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     if !PROVIDERS.contains(&provider.as_str()) {
@@ -80,22 +99,41 @@ pub async fn save_sync_config(
     if domain.is_empty() {
         return Err("Store domain is required".to_string());
     }
-    if access_token.trim().is_empty() {
-        return Err("Access token is required".to_string());
+
+    let token = access_token.trim();
+    let cid = client_id.trim();
+    let secret = client_secret.trim();
+    let has_client = !cid.is_empty() && !secret.is_empty();
+    if token.is_empty() && !has_client {
+        return Err(
+            "Enter either an access token, or a Client ID and Client Secret".to_string(),
+        );
+    }
+    if !cid.is_empty() && secret.is_empty() {
+        return Err("Client Secret is required with a Client ID".to_string());
     }
 
+    // Saving always invalidates the cached short-lived token.
     sqlx::query(
-        "INSERT INTO sync_config (id, provider, store_domain, access_token, last_modified)
-         VALUES (1, ?, ?, ?, datetime('now'))
+        "INSERT INTO sync_config
+            (id, provider, store_domain, access_token, client_id, client_secret,
+             cached_token, token_expires_at, last_modified)
+         VALUES (1, ?, ?, ?, ?, ?, NULL, NULL, datetime('now'))
          ON CONFLICT(id) DO UPDATE SET
             provider = excluded.provider,
             store_domain = excluded.store_domain,
             access_token = excluded.access_token,
+            client_id = excluded.client_id,
+            client_secret = excluded.client_secret,
+            cached_token = NULL,
+            token_expires_at = NULL,
             last_modified = datetime('now')",
     )
     .bind(&provider)
     .bind(&domain)
-    .bind(access_token.trim())
+    .bind(if token.is_empty() { None } else { Some(token) })
+    .bind(if cid.is_empty() { None } else { Some(cid) })
+    .bind(if secret.is_empty() { None } else { Some(secret) })
     .execute(&state.db)
     .await
     .map_err(|e| e.to_string())?;
@@ -132,20 +170,90 @@ pub async fn clear_sync_config(
     Ok(())
 }
 
+/// Resolve (provider, domain, usable access token).
+///
+/// Auth modes, in priority order:
+/// 1. Client ID + Secret (new Shopify Dev Dashboard apps): exchanged via the
+///    client-credentials grant for a ~24h token, cached in sync_config and
+///    refreshed automatically a minute before expiry.
+/// 2. Static access token (legacy `shpat_…` admin custom apps): used as-is.
 async fn load_config(db: &sqlx::SqlitePool) -> Result<(String, String, String), String> {
-    let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT provider, store_domain, access_token FROM sync_config WHERE id = 1",
+    let row: Option<(
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+    )> = sqlx::query_as(
+        "SELECT provider, store_domain, access_token, client_id, client_secret,
+                cached_token, token_expires_at
+         FROM sync_config WHERE id = 1",
     )
     .fetch_optional(db)
     .await
     .map_err(|e| e.to_string())?;
 
-    match row {
-        Some((provider, Some(domain), Some(token)))
-            if !domain.is_empty() && !token.trim().is_empty() =>
-        {
-            Ok((provider, domain, token))
+    let (provider, domain, static_token, client_id, client_secret, cached, expires_at) =
+        match row {
+            Some((p, Some(d), t, ci, cs, ca, ex)) if !d.is_empty() => (p, d, t, ci, cs, ca, ex),
+            _ => return Err("Sync is not configured. Enter the store credentials first.".to_string()),
+        };
+
+    // Client-credentials mode
+    if has(&client_id) && has(&client_secret) {
+        let now = chrono::Utc::now().timestamp();
+        if let (Some(tok), Some(exp)) = (&cached, expires_at) {
+            if !tok.is_empty() && exp > now + 60 {
+                return Ok((provider, domain, tok.clone()));
+            }
         }
+        // Exchange for a fresh token
+        let resp = reqwest::Client::new()
+            .post(format!("https://{domain}/admin/oauth/access_token"))
+            .form(&[
+                ("grant_type", "client_credentials"),
+                ("client_id", client_id.as_deref().unwrap_or("")),
+                ("client_secret", client_secret.as_deref().unwrap_or("")),
+            ])
+            .send()
+            .await
+            .map_err(|e| format!("Could not reach the store for authentication: {e}"))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            let hint = if body.contains("shop_not_permitted") {
+                " The app and the store must belong to the same Shopify organization."
+            } else {
+                " Check the Client ID, Client Secret, and store domain."
+            };
+            return Err(format!("Authentication failed ({status}).{hint}"));
+        }
+
+        let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let token = body["access_token"]
+            .as_str()
+            .ok_or("Authentication response contained no access token")?
+            .to_string();
+        let expires_in = body["expires_in"].as_i64().unwrap_or(86399);
+
+        sqlx::query(
+            "UPDATE sync_config SET cached_token = ?, token_expires_at = ? WHERE id = 1",
+        )
+        .bind(&token)
+        .bind(now + expires_in)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        return Ok((provider, domain, token));
+    }
+
+    // Static-token mode
+    match static_token {
+        Some(t) if !t.trim().is_empty() => Ok((provider, domain, t)),
         _ => Err("Sync is not configured. Enter the store credentials first.".to_string()),
     }
 }

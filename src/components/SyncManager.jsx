@@ -9,6 +9,10 @@ export default function SyncManager() {
   const [provider, setProvider] = useState("shopify");
   const [domain, setDomain] = useState("");
   const [token, setToken] = useState("");
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+  // "client" = Client ID + Secret (new Shopify apps); "token" = legacy shpat_ token
+  const [authMode, setAuthMode] = useState("client");
   const [editing, setEditing] = useState(false);
 
   // Action feedback
@@ -25,6 +29,7 @@ export default function SyncManager() {
       setStatus(s);
       setProvider(s.provider);
       setDomain(s.store_domain ?? "");
+      if (s.auth_mode) setAuthMode(s.auth_mode);
       setEditing(!s.configured);
     } catch (_) {}
   }
@@ -47,9 +52,12 @@ export default function SyncManager() {
       await invoke("save_sync_config", {
         provider,
         storeDomain: domain,
-        accessToken: token,
+        accessToken: authMode === "token" ? token : "",
+        clientId: authMode === "client" ? clientId : "",
+        clientSecret: authMode === "client" ? clientSecret : "",
       });
       setToken("");
+      setClientSecret("");
       setMsg("Connection saved. Use Test Connection to verify it.");
       await loadStatus();
     } catch (err) {
@@ -208,20 +216,82 @@ export default function SyncManager() {
             </div>
 
             <div className="flex flex-col gap-1">
-              <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Admin API Access Token</label>
-              <input
-                type="password"
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                placeholder={status?.configured ? "•••••••• (enter to replace)" : "shpat_…"}
-                className="bg-slate-700 border border-slate-600 focus:border-amber-500 rounded-lg px-3 py-2 text-white text-sm outline-none font-mono"
-              />
-              <p className="text-slate-500 text-xs">
-                In Shopify admin: Settings → Apps and sales channels → Develop apps → create an app
-                with <span className="text-slate-300">read_products</span> scope, then install it and
-                copy the Admin API access token. The token is stored only in this POS's local database.
-              </p>
+              <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Credentials</label>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAuthMode("client")}
+                  className={`px-4 py-2 rounded-lg text-xs font-semibold transition border ${
+                    authMode === "client"
+                      ? "bg-amber-600/20 border-amber-500 text-amber-300"
+                      : "bg-slate-700 border-slate-600 text-slate-400 hover:text-white"
+                  }`}
+                >
+                  Client ID + Secret (new Shopify apps)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuthMode("token")}
+                  className={`px-4 py-2 rounded-lg text-xs font-semibold transition border ${
+                    authMode === "token"
+                      ? "bg-amber-600/20 border-amber-500 text-amber-300"
+                      : "bg-slate-700 border-slate-600 text-slate-400 hover:text-white"
+                  }`}
+                >
+                  Access Token (legacy)
+                </button>
+              </div>
             </div>
+
+            {authMode === "client" ? (
+              <>
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Client ID</label>
+                  <input
+                    type="text"
+                    value={clientId}
+                    onChange={(e) => setClientId(e.target.value)}
+                    placeholder="from the app's settings page"
+                    className="bg-slate-700 border border-slate-600 focus:border-amber-500 rounded-lg px-3 py-2 text-white text-sm outline-none font-mono"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Client Secret</label>
+                  <input
+                    type="password"
+                    value={clientSecret}
+                    onChange={(e) => setClientSecret(e.target.value)}
+                    placeholder={status?.configured ? "•••••••• (enter to replace)" : "from the app's settings page"}
+                    className="bg-slate-700 border border-slate-600 focus:border-amber-500 rounded-lg px-3 py-2 text-white text-sm outline-none font-mono"
+                  />
+                  <p className="text-slate-500 text-xs">
+                    Copy both values from the app's settings in Shopify. The POS exchanges them for
+                    short-lived access tokens automatically (renewed every 24 hours). The app needs the{" "}
+                    <span className="text-slate-300">read_products</span> and{" "}
+                    <span className="text-slate-300">read_inventory</span> scopes, and must belong to
+                    the same Shopify organization as the store. Credentials are stored only in this
+                    POS's local database.
+                  </p>
+                </div>
+              </>
+            ) : (
+              <div className="flex flex-col gap-1">
+                <label className="text-xs text-slate-400 font-semibold uppercase tracking-wider">Admin API Access Token</label>
+                <input
+                  type="password"
+                  value={token}
+                  onChange={(e) => setToken(e.target.value)}
+                  placeholder={status?.configured ? "•••••••• (enter to replace)" : "shpat_…"}
+                  className="bg-slate-700 border border-slate-600 focus:border-amber-500 rounded-lg px-3 py-2 text-white text-sm outline-none font-mono"
+                />
+                <p className="text-slate-500 text-xs">
+                  For stores with an older admin-created custom app: Settings → Apps and sales
+                  channels → Develop apps → your app → API credentials → Admin API access token
+                  (visible once, after the app is installed). The token is stored only in this
+                  POS's local database.
+                </p>
+              </div>
+            )}
 
             <div className="flex gap-3">
               <button

@@ -238,19 +238,39 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     // provider-specific lives in the core tables.
 
     // Single-row connection config for the currently linked provider.
-    // access_token is stored in the local admin-gated database; swap in
-    // OS-keychain encryption later if the store wants defense in depth.
+    // Two auth modes: a static access token (legacy Shopify custom apps,
+    // `shpat_…`) OR client_id + client_secret (new Dev Dashboard apps, which
+    // exchange them for short-lived tokens cached in cached_token).
+    // Credentials live in the local admin-gated database; swap in OS-keychain
+    // encryption later if the store wants defense in depth.
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS sync_config (
-            id            INTEGER PRIMARY KEY CHECK(id = 1),
-            provider      TEXT NOT NULL DEFAULT 'shopify',
-            store_domain  TEXT,
-            access_token  TEXT,
-            last_modified TEXT NOT NULL DEFAULT (datetime('now'))
+            id               INTEGER PRIMARY KEY CHECK(id = 1),
+            provider         TEXT NOT NULL DEFAULT 'shopify',
+            store_domain     TEXT,
+            access_token     TEXT,
+            client_id        TEXT,
+            client_secret    TEXT,
+            cached_token     TEXT,
+            token_expires_at INTEGER,
+            last_modified    TEXT NOT NULL DEFAULT (datetime('now'))
         )"
     )
     .execute(pool)
     .await?;
+
+    // Additive upgrades for databases created by v0.2.x before these columns
+    // existed (errors ignored — the column is already there on fresh installs).
+    for col in [
+        "client_id TEXT",
+        "client_secret TEXT",
+        "cached_token TEXT",
+        "token_expires_at INTEGER",
+    ] {
+        let _ = sqlx::query(&format!("ALTER TABLE sync_config ADD COLUMN {col}"))
+            .execute(pool)
+            .await;
+    }
 
     // Maps local products to a provider's IDs (e.g. Shopify variant IDs).
     // One row per (product, provider) so several providers can coexist and
